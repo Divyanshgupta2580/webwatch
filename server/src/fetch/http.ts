@@ -1,0 +1,111 @@
+import robotsParserMod from "robots-parser";
+const robotsParser = robotsParserMod as unknown as (url: string, txt: string) => { isAllowed(url: string, ua?: string): boolean | undefined };
+import { getSettings } from "../settings.js";
+
+export class FetchError extends Error {
+  constructor(
+    message: string,
+    public status?: number,
+  ) {
+    super(message);
+  }
+}
+
+export interface FetchOpts {
+  timeoutMs?: number;
+  accept?: string;
+  /** Skip robots.txt check (used for robots.txt itself). */
+  skipRobots?: boolean;
+  /** Return null on 404 instead of throwing. */
+  allow404?: boolean;
+}
+
+const robotsCache = new Map<string, { at: number; robots: ReturnType<typeof robotsParser> | null }>();
+const lastRequestAt = new Map<string, number>();
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Wait so that requests to the same host are spaced by requestDelayMs. */
+async function politeDelay(host: string) {
+  const delay = getSettings().requestDelayMs;
+  const last = lastRequestAt.get(host) ?? 0;
+  const wait = last + delay - Date.now();
+  lastRequestAt.set(host, Math.max(Date.now(), last + delay));
+  if (wait > 0) await sleep(wait);
+}
+
+export async function isAllowedByRobots(url: string): Promise<boolean> {
+  const s = getSettings();
+  if (!s.respectRobots) return true;
+  const u = new URL(url);
+  const key = u.origin;
+  let entry = robotsCache.get(key);
+  if (!entry || Date.now() - entry.at > 6 * 3600_000) {
+    let robots = null;
+    try {
+      const robotsUrl = `${u.origin}/robots.txt`;
+      const txt = await fetchText(robotsUrl, { skipRobots: true, allow404: true, timeoutMs: 10_000 });
+      robots = txt == null ? null : robotsParser(robotsUrl, txt);
+    } catch {
+      robots = null; // unreachable robots.txt => assume allowed
+    }
+    entry = { at: Date.now(), robots };
+    robotsCache.set(key, entry);
+  }
+  if (!entry.robots) return true;
+  return entry.robots.isAllowed(url, "WebWatch") !== false;
+}
+
+async function rawFetch(url: string, opts: FetchOpts): Promise<Response | null> {
+  if (!opts.skipRobots && !(await isAllowedByRobots(url))) {
+    throw new FetchError(`Blocked by robots.txt: ${url} (you can disable this in Settings)`);
+  }
+  const u = new URL(url);
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await politeDelay(u.host);
+    try {
+      const res = await fetch(url, {
+        headers: {
+          "User-Agent": getSettings().userAgent,
+          Accept: opts.accept ?? "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+          "Accept-Language": "en-US,en;q=0.9",
+        },
+        redirect: "follow",
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
+      });
+      if (res.status === 404 && opts.allow404) return null;
+      if (res.status === 429 || res.status >= 500) {
+        lastErr = new FetchError(`HTTP ${res.status} from ${u.host}`, res.status);
+        await sleep(2000 * (attempt + 1));
+        continue;
+      }
+      if (!res.ok) throw new FetchError(`HTTP ${res.status} fetching ${url}`, res.status);
+      return res;
+    } catch (e) {
+      if (e instanceof FetchError && e.status && e.status < 500 && e.status !== 429) throw e;
+      if (e instanceof FetchError && !e.status) throw e;
+      lastErr = e;
+      await sleep(1000 * (attempt + 1));
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new FetchError(String(lastErr));
+}
+
+export async function fetchText(url: string, opts: FetchOpts & { allow404: true }): Promise<string | null>;
+export async function fetchText(url: string, opts?: FetchOpts): Promise<string>;
+export async function fetchText(url: string, opts: FetchOpts = {}): Promise<string | null> {
+  const res = await rawFetch(url, opts);
+  return res ? await res.text() : null;
+}
+
+export async function fetchJson<T = any>(url: string, opts: FetchOpts = {}): Promise<T | null> {
+  const res = await rawFetch(url, { accept: "application/json", ...opts });
+  if (!res) return null;
+  const text = await res.text();
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new FetchError(`Expected JSON from ${url} but got something else`);
+  }
+}

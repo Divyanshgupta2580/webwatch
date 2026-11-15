@@ -1,0 +1,24 @@
+{
+  "name": "webwatch",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-hosted monitor for web stores: new/removed products, price history, stock changes, notifications.",
+  "license": "MIT",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c blue,magenta \"npm run dev -w server\" \"npm run dev -w web\"",
+    "build": "npm run build -w web && npm run build -w server",
+    "start": "npm run start -w server",
+    "test": "npm run test -w server",
+    "install-browser": "npx -w server playwright install chromium"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}

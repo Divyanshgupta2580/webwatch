@@ -1,0 +1,171 @@
+/**
+ * End-to-end: a fake Shopify store on localhost changes between checks;
+ * WebWatch must record the right events, history and notifications.
+ */
+import http from "node:http";
+import { AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { openDb, setDb, Row, getDb } from "../src/db/index.js";
+import { updateSettings } from "../src/settings.js";
+import { buildApp } from "../src/app.js";
+
+process.env.WEBWATCH_QUIET = "1";
+
+let store: any[] = [];
+let pageHtml = "<main><h1>News</h1><p>Nothing yet</p></main>";
+const hooks: any[] = [];
+let server: http.Server;
+let base = "";
+let app: Awaited<ReturnType<typeof buildApp>>;
+
+const product = (id: number, price: string, available = true) => ({
+  id, title: `Product ${id}`, handle: `p${id}`, images: [{ src: `https://cdn.test/${id}.jpg` }],
+  variants: [{ id: id * 10, title: "Default Title", price, available }],
+});
+
+beforeAll(async () => {
+  server = http.createServer((req, res) => {
+    if (req.url?.startsWith("/products.json")) {
+      const page = Number(new URL(req.url, "http://x").searchParams.get("page") ?? 1);
+      res.setHeader("Content-Type", "application/json");
+      return res.end(JSON.stringify({ products: page === 1 ? store : [] }));
+    }
+    if (req.url === "/news") return res.end(pageHtml);
+    if (req.url === "/hook" && req.method === "POST") {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        hooks.push(JSON.parse(body));
+        res.end("ok");
+      });
+      return;
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  setDb(openDb(":memory:"));
+  updateSettings({ requestDelayMs: 0 });
+  app = await buildApp();
+});
+
+afterAll(async () => {
+  await app.close();
+  server.close();
+});
+
+const api = async (method: string, url: string, payload?: any) => {
+  const r = await app.inject({ method: method as any, url, payload });
+  return { status: r.statusCode, body: r.json() };
+};
+const waitIdle = async (id: number) => {
+  for (let i = 0; i < 100; i++) {
+    const { body } = await api("GET", `/api/sites/${id}`);
+    if (!body.running && body.last_checked_at) return body;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error("check never finished");
+};
+const eventTypes = (rows: Row[]) => rows.map((e) => `${e.type}:${e.title}`).sort();
+
+describe("store monitoring flow", () => {
+  let siteId: number;
+
+  it("detects the Shopify adapter", async () => {
+    store = [product(1, "10.00"), product(2, "20.00"), product(3, "30.00", false)];
+    const { body } = await api("POST", "/api/sites/detect", { url: base });
+    expect(body.adapter).toBe("shopify");
+    expect(body.count).toBe(3);
+  });
+
+  it("baseline check stores products without events", async () => {
+    await api("POST", "/api/channels", { name: "hook", type: "webhook", config: { url: `${base}/hook` } });
+    const { status, body } = await api("POST", "/api/sites", { url: base, adapter: "shopify", name: "Fake store", config: { currency: "USD" } });
+    expect(status).toBe(201);
+    siteId = body.id;
+    const site = await waitIdle(siteId);
+    expect(site.last_status).toBe("ok");
+    expect(site.counts.total).toBe(3);
+    expect((await api("GET", "/api/events")).body).toEqual([]);
+    expect(hooks).toHaveLength(0);
+  });
+
+  it("an unchanged store produces no events (no false positives)", async () => {
+    const r = await api("POST", `/api/sites/${siteId}/check`);
+    expect(r.body).toMatchObject({ status: "ok", changes: 0 });
+  });
+
+  it("detects new product, price drop, restock and notifies", async () => {
+    store = [product(1, "8.00"), product(2, "20.00"), product(3, "30.00", true), product(4, "40.00")];
+    const r = await api("POST", `/api/sites/${siteId}/check`);
+    expect(r.body.changes).toBe(3);
+    const events = (await api("GET", "/api/events")).body;
+    expect(eventTypes(events)).toEqual(["BACK_IN_STOCK:Product 3", "NEW:Product 4", "PRICE_DROP:Product 1"]);
+    expect(hooks).toHaveLength(1);
+    expect(hooks[0].events.map((e: any) => e.type).sort()).toEqual(["BACK_IN_STOCK", "NEW", "PRICE_DROP"]);
+    expect(hooks[0].events.find((e: any) => e.type === "PRICE_DROP").detail).toBe("$10.00 → $8.00 (-20%)");
+  });
+
+  it("marks removal only after two consecutive misses", async () => {
+    store = store.filter((p) => p.id !== 2);
+    expect((await api("POST", `/api/sites/${siteId}/check`)).body.changes).toBe(0);
+    expect((await api("POST", `/api/sites/${siteId}/check`)).body.changes).toBe(1);
+    const removed = (await api("GET", `/api/sites/${siteId}/products?filter=removed`)).body;
+    expect(removed.map((p: any) => p.title)).toEqual(["Product 2"]);
+  });
+
+  it("refuses to wipe products when a scan suddenly returns nothing", async () => {
+    const saved = store;
+    store = [];
+    const r = await api("POST", `/api/sites/${siteId}/check`);
+    expect(r.body.status).toBe("error");
+    store = saved;
+    const active = (await api("GET", `/api/sites/${siteId}/products`)).body;
+    expect(active).toHaveLength(3);
+  });
+
+  it("records price history for the product page", async () => {
+    const p1 = (getDb().prepare("SELECT id FROM products WHERE external_id = '1'").get() as Row).id;
+    const { body } = await api("GET", `/api/products/${p1}`);
+    expect(body.history.map((h: any) => h.price)).toEqual([10, 8]);
+    expect(body.priceStats).toEqual({ min: 8, max: 10, first: 10 });
+  });
+
+  it("respects notification rules", async () => {
+    const ch = (await api("GET", "/api/channels")).body[0];
+    await api("POST", `/api/channels/${ch.id}/rules`, { event_types: ["PRICE_DROP"], min_change_pct: 30 });
+    hooks.length = 0;
+    store = store.map((p) => (p.id === 1 ? product(1, "7.50") : p)); // -6% only
+    await api("POST", `/api/sites/${siteId}/check`);
+    expect(hooks).toHaveLength(0);
+    store = store.map((p) => (p.id === 1 ? product(1, "3.00") : p)); // -60%
+    await api("POST", `/api/sites/${siteId}/check`);
+    expect(hooks).toHaveLength(1);
+  });
+});
+
+describe("page watch", () => {
+  it("diffs page text", async () => {
+    const { body } = await api("POST", "/api/sites", { url: `${base}/news`, adapter: "page", name: "News", config: { selector: "main" } });
+    await waitIdle(body.id);
+    pageHtml = "<main><h1>News</h1><p>Big sale starts Friday</p></main>";
+    const r = await api("POST", `/api/sites/${body.id}/check`);
+    expect(r.body.changes).toBe(1);
+    const [ev] = (await api("GET", `/api/events?site_id=${body.id}`)).body;
+    expect(ev.type).toBe("PAGE_CHANGED");
+    expect(ev.details.diff.filter((l: any) => l.type !== "same").map((l: any) => `${l.type}:${l.text}`)).toEqual([
+      "del:Nothing yet",
+      "add:Big sale starts Friday",
+    ]);
+  });
+});
+
+describe("backup", () => {
+  it("exports and re-imports configuration", async () => {
+    const exp = (await api("GET", "/api/export")).body;
+    expect(exp.sites).toHaveLength(2);
+    const imp = await api("POST", "/api/import", exp);
+    expect(imp.body).toMatchObject({ ok: true, sites: 2, channels: 1 });
+  });
+});

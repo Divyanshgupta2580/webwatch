@@ -1,0 +1,177 @@
+@import "@fontsource-variable/archivo/wdth.css";
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Archivo Variable", ui-sans-serif, system-ui, sans-serif;
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-sunken: var(--sunken);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-tag: var(--tag);
+  --color-tag-ink: var(--tag-ink);
+  --color-drop: var(--drop);
+  --color-rise: var(--rise);
+  --color-stock: var(--stock);
+  --color-sold: var(--sold);
+  --color-new: var(--new);
+  --color-focus: var(--focus);
+}
+
+:root {
+  --paper: #eef1f5;
+  --surface: #ffffff;
+  --sunken: #e3e8ef;
+  --ink: #1a2233;
+  --muted: #5b6578;
+  --line: #d3dae4;
+  --tag: #ffd23f;
+  --tag-ink: #1a2233;
+  --drop: #0e8a4f;
+  --rise: #c62d2d;
+  --stock: #0f7c86;
+  --sold: #c25a0c;
+  --new: #2c55c9;
+  --focus: #2c55c9;
+  color-scheme: light;
+}
+
+:root.dark {
+  --paper: #10151f;
+  --surface: #182030;
+  --sunken: #0c1018;
+  --ink: #e6eaf2;
+  --muted: #94a0b5;
+  --line: #2a3448;
+  --tag: #f5c62c;
+  --tag-ink: #1a2233;
+  --drop: #3ccf88;
+  --rise: #ff7272;
+  --stock: #45c8d2;
+  --sold: #ff9d4d;
+  --new: #7d9cff;
+  --focus: #7d9cff;
+  color-scheme: dark;
+}
+
+html,
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "tnum" 0;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* The shelf-edge sale tag: a notched label with a punched hole. */
+.price-tag {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.65rem 0.2rem 1.15rem;
+  background: var(--tag);
+  color: var(--tag-ink);
+  font-weight: 700;
+  font-stretch: 112%;
+  font-variant-numeric: tabular-nums;
+  clip-path: polygon(0.6rem 0, 100% 0, 100% 100%, 0.6rem 100%, 0 50%);
+  border-radius: 0 4px 4px 0;
+  white-space: nowrap;
+}
+.price-tag::before {
+  content: "";
+  position: absolute;
+  left: 0.55rem;
+  top: 50%;
+  width: 0.32rem;
+  height: 0.32rem;
+  margin-top: -0.16rem;
+  border-radius: 50%;
+  background: var(--surface);
+}
+
+@keyframes tag-in {
+  from {
+    transform: rotate(-6deg) translateY(-3px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+.feed-fresh .price-tag {
+  animation: tag-in 420ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .feed-fresh .price-tag {
+    animation: none;
+  }
+}
+
+.input {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 0.5rem 0.7rem;
+  font-size: 0.925rem;
+}
+.input:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+  border-color: transparent;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border-radius: 8px;
+  padding: 0.45rem 0.85rem;
+  font-weight: 600;
+  font-size: 0.9rem;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+}
+.btn:hover {
+  background: var(--sunken);
+}
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.btn-primary {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+.btn-primary:hover {
+  background: var(--ink);
+  opacity: 0.9;
+}
+.btn-danger {
+  color: var(--rise);
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}

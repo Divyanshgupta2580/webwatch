@@ -1,0 +1,309 @@
+import { useEffect, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ExternalLink, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
+import { api, ChangeEvent, Product, SiteDetail as SiteDetailT, SystemInfo } from "../lib/api";
+import { PageHeader } from "../components/Layout";
+import { EventList } from "../components/EventItem";
+import { ConfigForm } from "../components/ConfigForm";
+import { ErrorNote, Loading, SiteStatus, Stock, Thumb } from "../components/bits";
+import { ADAPTER_LABEL, dateTime, hostOf, interval, money, timeAgo } from "../lib/format";
+import { INTERVALS } from "./AddSite";
+
+type Tab = "products" | "changes" | "history" | "settings";
+
+const FILTERS = [
+  ["active", "All"],
+  ["new", "New this week"],
+  ["in_stock", "In stock"],
+  ["out_of_stock", "Sold out"],
+  ["removed", "Removed"],
+] as const;
+
+function Products({ siteId }: { siteId: number }) {
+  const [filter, setFilter] = useState("active");
+  const [q, setQ] = useState("");
+  const [sort, setSort] = useState("title");
+  const { data, isLoading } = useQuery({
+    queryKey: ["products", siteId, filter, q, sort],
+    queryFn: () => api.get<Product[]>(`/api/sites/${siteId}/products?filter=${filter}&sort=${sort}&q=${encodeURIComponent(q)}`),
+  });
+  return (
+    <>
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap gap-1 rounded-lg bg-sunken p-1" role="group" aria-label="Filter products">
+          {FILTERS.map(([v, l]) => (
+            <button
+              key={v}
+              onClick={() => setFilter(v)}
+              aria-pressed={filter === v}
+              className={`rounded-md px-3 py-1 text-sm font-medium ${filter === v ? "bg-surface shadow-sm" : "text-muted hover:text-ink"}`}
+            >
+              {l}
+            </button>
+          ))}
+        </div>
+        <input className="input max-w-56" placeholder="Search products" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search products" />
+        <select className="input w-auto" value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort products">
+          <option value="title">Name</option>
+          <option value="price">Price, low to high</option>
+          <option value="price_desc">Price, high to low</option>
+          <option value="newest">Newest first</option>
+        </select>
+      </div>
+      {isLoading ? (
+        <Loading />
+      ) : !data?.length ? (
+        <p className="py-8 text-center text-muted">No products match.</p>
+      ) : (
+        <ul className="divide-y divide-line">
+          {data.map((p) => (
+            <li key={p.id}>
+              <Link to={`/products/${p.id}`} className="flex items-center gap-4 py-3 hover:bg-sunken/50">
+                <Thumb src={p.image} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium">{p.title}</div>
+                  <div className="text-xs text-muted">
+                    {p.removed_at ? `Removed ${timeAgo(p.removed_at)}` : `First seen ${timeAgo(p.first_seen_at)}`}
+                    {p.variants && `, ${p.variants.length} variants`}
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="num font-semibold">
+                    {p.compare_at_price && p.compare_at_price > (p.price ?? 0) && (
+                      <s className="mr-1.5 text-sm font-normal text-muted">{money(p.compare_at_price, p.currency)}</s>
+                    )}
+                    {money(p.price, p.currency)}
+                  </div>
+                  <Stock available={p.available} quantity={p.quantity} />
+                </div>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+      {data && data.length >= 2000 && <p className="pt-3 text-sm text-muted">Showing the first 2,000. Use search to narrow down.</p>}
+    </>
+  );
+}
+
+function SiteSettings({ site }: { site: SiteDetailT }) {
+  const qc = useQueryClient();
+  const sys = useQuery({ queryKey: ["system"], queryFn: () => api.get<SystemInfo>("/api/system") });
+  const [form, setForm] = useState({ name: site.name, url: site.url, adapter: site.adapter, interval_minutes: site.interval_minutes, config: site.config });
+  useEffect(() => setForm({ name: site.name, url: site.url, adapter: site.adapter, interval_minutes: site.interval_minutes, config: site.config }), [site.id]);
+  const save = useMutation({ mutationFn: () => api.patch(`/api/sites/${site.id}`, form), onSuccess: () => qc.invalidateQueries() });
+  const adapterInfo = sys.data?.adapters.find((a) => a.id === form.adapter);
+  const intervals = INTERVALS.some(([v]) => v === form.interval_minutes) ? INTERVALS : [...INTERVALS, [form.interval_minutes, interval(form.interval_minutes)] as const];
+  return (
+    <form
+      className="max-w-2xl space-y-5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate();
+      }}
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        <label className="block">
+          <span className="mb-1 block text-sm font-medium">Name</span>
+          <input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-sm font-medium">Check</span>
+          <select className="input" value={form.interval_minutes} onChange={(e) => setForm({ ...form, interval_minutes: Number(e.target.value) })}>
+            {intervals.map(([v, l]) => (
+              <option key={v} value={v}>
+                {l}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block sm:col-span-2">
+          <span className="mb-1 block text-sm font-medium">Address</span>
+          <input className="input" value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} />
+        </label>
+        <label className="block sm:col-span-2">
+          <span className="mb-1 block text-sm font-medium">How to read this site</span>
+          <select className="input" value={form.adapter} onChange={(e) => setForm({ ...form, adapter: e.target.value, config: {} })}>
+            {sys.data?.adapters.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+          {form.adapter !== site.adapter && (
+            <span className="mt-1 block text-xs text-sold">Changing the reader can make existing products look removed and new ones look new.</span>
+          )}
+        </label>
+      </div>
+      {adapterInfo && <ConfigForm fields={adapterInfo.configFields} value={form.config} onChange={(config) => setForm({ ...form, config })} />}
+      <ErrorNote error={save.error} />
+      <button className="btn btn-primary" disabled={save.isPending}>
+        {save.isSuccess && !save.isPending ? "Saved" : "Save changes"}
+      </button>
+    </form>
+  );
+}
+
+export function SiteDetail() {
+  const id = Number(useParams().id);
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const [tab, setTab] = useState<Tab>("products");
+  const site = useQuery({
+    queryKey: ["site", id],
+    queryFn: () => api.get<SiteDetailT>(`/api/sites/${id}`),
+    refetchInterval: (q) => (q.state.data?.running || !q.state.data?.last_checked_at ? 2000 : 20_000),
+  });
+  const events = useQuery({
+    queryKey: ["events", "site", id],
+    queryFn: () => api.get<ChangeEvent[]>(`/api/events?site_id=${id}&limit=100`),
+    enabled: tab === "changes" || site.data?.adapter === "page",
+  });
+  const check = useMutation({ mutationFn: () => api.post(`/api/sites/${id}/check`), onSettled: () => qc.invalidateQueries() });
+  const toggle = useMutation({ mutationFn: (enabled: boolean) => api.patch(`/api/sites/${id}`, { enabled }), onSuccess: () => qc.invalidateQueries() });
+  const remove = useMutation({
+    mutationFn: () => api.del(`/api/sites/${id}`),
+    onSuccess: () => {
+      qc.invalidateQueries();
+      nav("/sites");
+    },
+  });
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  if (site.isLoading) return <Loading />;
+  if (!site.data) return <ErrorNote error={site.error ?? "Site not found"} />;
+  const s = site.data;
+  const isPage = s.adapter === "page";
+  const tabs: [Tab, string][] = isPage
+    ? [["changes", "Changes"], ["history", "Check history"], ["settings", "Settings"]]
+    : [["products", "Products"], ["changes", "Changes"], ["history", "Check history"], ["settings", "Settings"]];
+  const current = isPage && tab === "products" ? "changes" : tab;
+
+  return (
+    <>
+      <PageHeader
+        title={s.name}
+        sub={
+          <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <a href={s.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:text-ink">
+              {hostOf(s.url)} <ExternalLink size={13} />
+            </a>
+            <span>
+              {ADAPTER_LABEL[s.adapter]}, {interval(s.interval_minutes)}
+            </span>
+            <SiteStatus site={s} />
+          </span>
+        }
+        actions={
+          <>
+            <button className="btn" onClick={() => check.mutate()} disabled={s.running || check.isPending}>
+              <RefreshCw size={15} className={s.running || check.isPending ? "animate-spin motion-reduce:animate-none" : ""} /> Check now
+            </button>
+            <button className="btn" onClick={() => toggle.mutate(!s.enabled)}>
+              {s.enabled ? <Pause size={15} /> : <Play size={15} />} {s.enabled ? "Pause" : "Resume"}
+            </button>
+          </>
+        }
+      />
+
+      {s.last_error && (
+        <div className={`mb-6 rounded-lg px-4 py-3 text-sm ${s.last_status === "error" ? "bg-rise/10 text-rise" : "bg-sold/10 text-sold"}`}>
+          {s.last_error}
+        </div>
+      )}
+
+      {!isPage && (
+        <dl className="mb-8 flex flex-wrap gap-x-10 gap-y-3">
+          {[
+            ["Products", s.counts.total],
+            ["In stock", s.counts.in_stock],
+            ["Sold out", s.counts.out_of_stock],
+            ["New this week", s.counts.new_7d],
+            ["Removed", s.counts.removed],
+          ].map(([l, v]) => (
+            <div key={l as string}>
+              <dt className="text-sm text-muted">{l}</dt>
+              <dd className="num text-2xl font-bold" style={{ fontStretch: "110%" }}>
+                {Number(v ?? 0).toLocaleString()}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+
+      <div className="mb-4 flex gap-6 border-b border-line" role="tablist">
+        {tabs.map(([t, l]) => (
+          <button
+            key={t}
+            role="tab"
+            aria-selected={current === t}
+            onClick={() => setTab(t)}
+            className={`-mb-px border-b-2 pb-2.5 font-medium ${current === t ? "border-ink text-ink" : "border-transparent text-muted hover:text-ink"}`}
+          >
+            {l}
+          </button>
+        ))}
+      </div>
+
+      <section className="panel p-5">
+        {current === "products" && <Products siteId={id} />}
+        {current === "changes" && (
+          <>
+            {isPage && s.page && (
+              <details className="mb-4">
+                <summary className="cursor-pointer text-sm font-medium text-muted">Current page text, captured {timeAgo(s.page.at)}</summary>
+                <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-sunken p-4 font-sans text-sm">{s.page.text}</pre>
+              </details>
+            )}
+            {events.isLoading ? <Loading /> : <EventList events={events.data ?? []} showSite={false} empty="No changes detected yet." />}
+          </>
+        )}
+        {current === "history" && (
+          <table className="w-full text-left text-sm">
+            <thead className="text-muted">
+              <tr>
+                <th className="pb-2 font-medium">Started</th>
+                <th className="pb-2 font-medium">Result</th>
+                <th className="pb-2 text-right font-medium">{isPage ? "" : "Products"}</th>
+                <th className="pb-2 text-right font-medium">Changes</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {s.runs.map((r) => (
+                <tr key={r.id}>
+                  <td className="py-2">{dateTime(r.started_at)}</td>
+                  <td className={`py-2 ${r.status === "error" ? "text-rise" : ""}`}>{r.status === "error" ? r.error : r.status ?? "running"}</td>
+                  <td className="num py-2 text-right">{isPage ? "" : r.item_count ?? ""}</td>
+                  <td className="num py-2 text-right">{r.change_count ?? ""}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {current === "settings" && (
+          <>
+            <SiteSettings site={s} />
+            <div className="mt-10 border-t border-line pt-5">
+              {confirmDelete ? (
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-sm">Delete {s.name} and all of its history? This can't be undone.</span>
+                  <button className="btn btn-danger" onClick={() => remove.mutate()}>
+                    Delete site
+                  </button>
+                  <button className="btn" onClick={() => setConfirmDelete(false)}>
+                    Keep it
+                  </button>
+                </div>
+              ) : (
+                <button className="btn btn-danger" onClick={() => setConfirmDelete(true)}>
+                  <Trash2 size={15} /> Delete site
+                </button>
+              )}
+            </div>
+          </>
+        )}
+      </section>
+    </>
+  );
+}

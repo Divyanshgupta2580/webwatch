@@ -1,0 +1,13 @@
+services:
+  webwatch:
+    build: .
+    container_name: webwatch
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=America/New_York
+      # Required if anyone else on your network can reach port 8000:
+      # - WEBWATCH_PASSWORD=change-me

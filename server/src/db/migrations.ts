@@ -1,0 +1,126 @@
+/**
+ * Versioned schema migrations. NEVER edit a migration that has shipped —
+ * always append a new one. Each runs once inside a transaction.
+ */
+export interface Migration {
+  version: number;
+  name: string;
+  sql: string;
+}
+
+export const migrations: Migration[] = [
+  {
+    version: 1,
+    name: "initial schema",
+    sql: `
+CREATE TABLE sites (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  name             TEXT NOT NULL,
+  url              TEXT NOT NULL,
+  adapter          TEXT NOT NULL,
+  config           TEXT NOT NULL DEFAULT '{}',
+  interval_minutes INTEGER NOT NULL DEFAULT 60,
+  enabled          INTEGER NOT NULL DEFAULT 1,
+  baseline_done    INTEGER NOT NULL DEFAULT 0,
+  last_checked_at  TEXT,
+  next_check_at    TEXT,
+  last_status      TEXT,              -- 'ok' | 'error'
+  last_error       TEXT,
+  created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE products (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  site_id        INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  external_id    TEXT NOT NULL,
+  title          TEXT NOT NULL,
+  url            TEXT,
+  image          TEXT,
+  currency       TEXT,
+  price          REAL,
+  compare_at_price REAL,
+  available      INTEGER,            -- 1/0/NULL(unknown)
+  quantity       INTEGER,            -- NULL when the store does not expose it
+  variants       TEXT,               -- JSON array
+  first_seen_at  TEXT NOT NULL,
+  last_seen_at   TEXT NOT NULL,
+  removed_at     TEXT,
+  missing_count  INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (site_id, external_id)
+);
+CREATE INDEX idx_products_site ON products(site_id);
+
+CREATE TABLE product_states (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id  INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  at          TEXT NOT NULL,
+  price       REAL,
+  available   INTEGER,
+  quantity    INTEGER
+);
+CREATE INDEX idx_states_product ON product_states(product_id, at);
+
+CREATE TABLE change_events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  site_id     INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  product_id  INTEGER REFERENCES products(id) ON DELETE CASCADE,
+  type        TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  old_value   TEXT,
+  new_value   TEXT,
+  details     TEXT,                  -- JSON (diff, variant info, etc.)
+  snapshot    TEXT,                  -- relative path under data/snapshots
+  seen        INTEGER NOT NULL DEFAULT 0,
+  at          TEXT NOT NULL
+);
+CREATE INDEX idx_events_site ON change_events(site_id, at);
+CREATE INDEX idx_events_at ON change_events(at);
+
+CREATE TABLE page_states (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  site_id   INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  at        TEXT NOT NULL,
+  hash      TEXT NOT NULL,
+  text      TEXT NOT NULL
+);
+CREATE INDEX idx_page_states_site ON page_states(site_id, at);
+
+CREATE TABLE check_runs (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  site_id      INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  started_at   TEXT NOT NULL,
+  finished_at  TEXT,
+  status       TEXT,                 -- 'ok' | 'error'
+  error        TEXT,
+  item_count   INTEGER,
+  change_count INTEGER
+);
+CREATE INDEX idx_runs_site ON check_runs(site_id, started_at);
+
+CREATE TABLE notification_channels (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT NOT NULL,
+  type       TEXT NOT NULL,           -- discord | ntfy | email | telegram | twilio | desktop | webhook
+  config     TEXT NOT NULL DEFAULT '{}',
+  enabled    INTEGER NOT NULL DEFAULT 1,
+  last_sent_at TEXT,
+  last_error TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE notification_rules (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel_id      INTEGER NOT NULL REFERENCES notification_channels(id) ON DELETE CASCADE,
+  site_id         INTEGER REFERENCES sites(id) ON DELETE CASCADE,  -- NULL = all sites
+  event_types     TEXT,               -- JSON array, NULL = all types
+  min_change_pct  REAL,               -- price events only
+  keywords        TEXT                -- comma-separated, match title (any)
+);
+
+CREATE TABLE settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`,
+  },
+];

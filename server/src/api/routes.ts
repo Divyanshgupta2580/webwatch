@@ -1,0 +1,429 @@
+import type { FastifyInstance } from "fastify";
+import { getDb, nowIso, parseJson, Row, tx } from "../db/index.js";
+import { adapters, detectAdapter, getAdapter, liveContext } from "../adapters/index.js";
+import { runCheck, isRunning } from "../engine/checker.js";
+import { getSite, toSite } from "../engine/sites.js";
+import { getSettings, updateSettings } from "../settings.js";
+import { channelTypes, getChannelType } from "../notify/channels.js";
+import { testEvent, toNotifyEvent } from "../notify/dispatcher.js";
+import { browserAvailable } from "../fetch/browser.js";
+import { VERSION } from "../config.js";
+import { EVENT_TYPES } from "../types.js";
+
+class HttpError extends Error {
+  constructor(public statusCode: number, message: string) {
+    super(message);
+  }
+}
+const bad = (msg: string) => new HttpError(400, msg);
+const notFound = (what: string) => new HttpError(404, `${what} not found`);
+
+function normaliseUrl(raw: unknown): string {
+  let s = String(raw ?? "").trim();
+  if (!s) throw bad("URL is required");
+  if (!/^https?:\/\//i.test(s)) s = `https://${s}`;
+  try {
+    const u = new URL(s);
+    if (!["http:", "https:"].includes(u.protocol)) throw new Error();
+    return u.toString();
+  } catch {
+    throw bad("That doesn't look like a valid web address");
+  }
+}
+
+/** Hide secrets in channel configs when sending them to the browser. */
+function redactChannel(r: Row) {
+  const type = channelTypes.find((t) => t.id === r.type);
+  const cfg = parseJson<Record<string, any>>(r.config, {});
+  for (const f of type?.fields ?? []) if (f.type === "password" && cfg[f.key]) cfg[f.key] = "••••••";
+  return { ...r, config: cfg, enabled: !!r.enabled };
+}
+
+function eventRow(r: Row) {
+  const e = toNotifyEvent(r);
+  return { ...e, snapshot: r.snapshot, seen: !!r.seen };
+}
+
+const EVENT_SELECT = `SELECT e.*, s.name AS site_name, p.currency, p.url AS product_url, p.image AS product_image
+  FROM change_events e JOIN sites s ON s.id = e.site_id LEFT JOIN products p ON p.id = e.product_id`;
+
+export async function registerRoutes(app: FastifyInstance) {
+  const db = () => getDb();
+
+  app.setErrorHandler((err: any, _req, reply) => {
+    const code = err.statusCode ?? 500;
+    if (code >= 500) app.log.error(err);
+    reply.status(code).send({ error: err.message ?? "Server error" });
+  });
+
+  // ---------- system ----------
+  app.get("/api/system", async () => ({
+    version: VERSION,
+    browser: await browserAvailable(),
+    adapters: adapters.map(({ id, name, description, configFields }) => ({ id, name, description, configFields })),
+    channelTypes: channelTypes.map(({ id, name, description, fields, free }) => ({ id, name, description, fields, free })),
+    eventTypes: EVENT_TYPES,
+  }));
+
+  app.get("/api/stats", async () => {
+    const d = db();
+    const one = (sql: string, ...p: any[]) => (d.prepare(sql).get(...p) as Row).c as number;
+    const dayAgo = new Date(Date.now() - 86400_000).toISOString();
+    const weekAgo = new Date(Date.now() - 7 * 86400_000).toISOString();
+    const byType = d.prepare("SELECT type, COUNT(*) c FROM change_events WHERE at >= ? GROUP BY type").all(weekAgo) as Row[];
+    const daily = d
+      .prepare("SELECT substr(at, 1, 10) day, COUNT(*) c FROM change_events WHERE at >= ? GROUP BY day ORDER BY day")
+      .all(new Date(Date.now() - 14 * 86400_000).toISOString()) as Row[];
+    return {
+      sites: one("SELECT COUNT(*) c FROM sites"),
+      sitesWithErrors: one("SELECT COUNT(*) c FROM sites WHERE enabled = 1 AND last_status = 'error'"),
+      products: one("SELECT COUNT(*) c FROM products WHERE removed_at IS NULL"),
+      inStock: one("SELECT COUNT(*) c FROM products WHERE removed_at IS NULL AND available = 1"),
+      changes24h: one("SELECT COUNT(*) c FROM change_events WHERE at >= ?", dayAgo),
+      unseen: one("SELECT COUNT(*) c FROM change_events WHERE seen = 0"),
+      byType: Object.fromEntries(byType.map((r) => [r.type, r.c])),
+      daily: daily.map((r) => ({ day: r.day, count: r.c })),
+    };
+  });
+
+  // ---------- sites ----------
+  app.get("/api/sites", async () => {
+    const rows = db()
+      .prepare(
+        `SELECT s.*,
+          (SELECT COUNT(*) FROM products p WHERE p.site_id = s.id AND p.removed_at IS NULL) AS product_count,
+          (SELECT COUNT(*) FROM products p WHERE p.site_id = s.id AND p.removed_at IS NULL AND p.available = 1) AS in_stock_count,
+          (SELECT COUNT(*) FROM change_events e WHERE e.site_id = s.id AND e.seen = 0) AS unseen_count,
+          (SELECT MAX(at) FROM change_events e WHERE e.site_id = s.id) AS last_change_at
+         FROM sites s ORDER BY s.name COLLATE NOCASE`,
+      )
+      .all() as Row[];
+    return rows.map((r) => ({ ...toSite(r), running: isRunning(r.id) }));
+  });
+
+  app.post<{ Body: { url: string } }>("/api/sites/detect", async (req) => {
+    const url = normaliseUrl(req.body?.url);
+    const ctx = liveContext();
+    const adapter = await detectAdapter(url, ctx);
+    const scan = await adapter.scan(url, {}, ctx).catch((e) => ({ products: [], complete: false, warnings: [String(e.message)] }) as any);
+    let name = new URL(url).hostname.replace(/^www\./, "");
+    return {
+      url,
+      adapter: adapter.id,
+      name,
+      count: scan.products.length,
+      preview: scan.products.slice(0, 12),
+      page: scan.page ? { text: scan.page.text.slice(0, 2000) } : undefined,
+      warnings: scan.warnings ?? [],
+    };
+  });
+
+  app.post<{ Body: { url: string; adapter: string; config?: Record<string, any> } }>("/api/sites/preview", async (req) => {
+    const url = normaliseUrl(req.body?.url);
+    const adapter = getAdapter(req.body.adapter);
+    const scan = await adapter.scan(url, req.body.config ?? {}, liveContext());
+    return {
+      count: scan.products.length,
+      preview: scan.products.slice(0, 12),
+      page: scan.page ? { text: scan.page.text.slice(0, 2000) } : undefined,
+      complete: scan.complete,
+      warnings: scan.warnings ?? [],
+    };
+  });
+
+  app.post<{ Body: Record<string, any> }>("/api/sites", async (req, reply) => {
+    const b = req.body ?? {};
+    const url = normaliseUrl(b.url);
+    getAdapter(b.adapter);
+    const s = getSettings();
+    const interval = Math.max(s.minIntervalMinutes, Number(b.interval_minutes) || s.defaultIntervalMinutes);
+    const name = String(b.name || new URL(url).hostname).trim();
+    const r = db()
+      .prepare("INSERT INTO sites (name, url, adapter, config, interval_minutes, enabled, next_check_at) VALUES (?, ?, ?, ?, ?, 1, ?)")
+      .run(name, url, b.adapter, JSON.stringify(b.config ?? {}), interval, nowIso());
+    const id = Number(r.lastInsertRowid);
+    // Run the first (baseline) check right away in the background.
+    void runCheck(id);
+    reply.status(201);
+    return getSite(id);
+  });
+
+  app.get<{ Params: { id: string } }>("/api/sites/:id", async (req) => {
+    const site = getSite(Number(req.params.id));
+    if (!site) throw notFound("Site");
+    const d = db();
+    const runs = d.prepare("SELECT * FROM check_runs WHERE site_id = ? ORDER BY id DESC LIMIT 20").all(site.id);
+    const counts = d
+      .prepare(
+        `SELECT COUNT(*) total, SUM(available = 1) in_stock, SUM(available = 0) out_of_stock,
+           SUM(first_seen_at >= ?) new_7d FROM products WHERE site_id = ? AND removed_at IS NULL`,
+      )
+      .get(new Date(Date.now() - 7 * 86400_000).toISOString(), site.id) as Row;
+    const removed = (d.prepare("SELECT COUNT(*) c FROM products WHERE site_id = ? AND removed_at IS NOT NULL").get(site.id) as Row).c;
+    const page = site.adapter === "page"
+      ? d.prepare("SELECT at, text FROM page_states WHERE site_id = ? ORDER BY id DESC LIMIT 1").get(site.id)
+      : undefined;
+    return { ...site, running: isRunning(site.id), runs, counts: { ...counts, removed }, page };
+  });
+
+  app.patch<{ Params: { id: string }; Body: Record<string, any> }>("/api/sites/:id", async (req) => {
+    const site = getSite(Number(req.params.id));
+    if (!site) throw notFound("Site");
+    const b = req.body ?? {};
+    const s = getSettings();
+    const next = {
+      name: b.name != null ? String(b.name).trim() || site.name : site.name,
+      url: b.url != null ? normaliseUrl(b.url) : site.url,
+      adapter: b.adapter != null ? getAdapter(b.adapter).id : site.adapter,
+      config: b.config != null ? b.config : site.config,
+      interval: b.interval_minutes != null ? Math.max(s.minIntervalMinutes, Number(b.interval_minutes) || site.interval_minutes) : site.interval_minutes,
+      enabled: b.enabled != null ? !!b.enabled : site.enabled,
+    };
+    db()
+      .prepare("UPDATE sites SET name = ?, url = ?, adapter = ?, config = ?, interval_minutes = ?, enabled = ? WHERE id = ?")
+      .run(next.name, next.url, next.adapter, JSON.stringify(next.config), next.interval, next.enabled ? 1 : 0, site.id);
+    return getSite(site.id);
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/sites/:id", async (req) => {
+    db().prepare("DELETE FROM sites WHERE id = ?").run(Number(req.params.id));
+    return { ok: true };
+  });
+
+  app.post<{ Params: { id: string } }>("/api/sites/:id/check", async (req) => {
+    const id = Number(req.params.id);
+    if (!getSite(id)) throw notFound("Site");
+    return runCheck(id);
+  });
+
+  // ---------- products ----------
+  app.get<{ Params: { id: string }; Querystring: { filter?: string; q?: string; sort?: string } }>(
+    "/api/sites/:id/products",
+    async (req) => {
+      const { filter = "active", q, sort = "title" } = req.query;
+      const where = ["site_id = ?"];
+      const params: any[] = [Number(req.params.id)];
+      if (filter === "removed") where.push("removed_at IS NOT NULL");
+      else if (filter !== "all") where.push("removed_at IS NULL");
+      if (filter === "in_stock") where.push("available = 1");
+      if (filter === "out_of_stock") where.push("available = 0");
+      if (filter === "new") {
+        where.push("first_seen_at >= ?");
+        params.push(new Date(Date.now() - 7 * 86400_000).toISOString());
+      }
+      if (q) {
+        where.push("title LIKE ?");
+        params.push(`%${q}%`);
+      }
+      const order =
+        { price: "price IS NULL, price", price_desc: "price DESC", newest: "first_seen_at DESC", updated: "last_seen_at DESC" }[sort] ??
+        "title COLLATE NOCASE";
+      const rows = db()
+        .prepare(`SELECT * FROM products WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 2000`)
+        .all(...params) as Row[];
+      return rows.map((r) => ({ ...r, available: r.available == null ? null : !!r.available, variants: parseJson(r.variants, null) }));
+    },
+  );
+
+  app.get<{ Params: { id: string } }>("/api/products/:id", async (req) => {
+    const d = db();
+    const p = d.prepare("SELECT p.*, s.name AS site_name FROM products p JOIN sites s ON s.id = p.site_id WHERE p.id = ?").get(
+      Number(req.params.id),
+    ) as Row | undefined;
+    if (!p) throw notFound("Product");
+    const history = d.prepare("SELECT at, price, available, quantity FROM product_states WHERE product_id = ? ORDER BY at").all(p.id) as Row[];
+    const events = (d.prepare(`${EVENT_SELECT} WHERE e.product_id = ? ORDER BY e.id DESC LIMIT 100`).all(p.id) as Row[]).map(eventRow);
+    const prices = history.map((h) => h.price).filter((x) => x != null) as number[];
+    return {
+      ...p,
+      available: p.available == null ? null : !!p.available,
+      variants: parseJson(p.variants, null),
+      history: history.map((h) => ({ ...h, available: h.available == null ? null : !!h.available })),
+      events,
+      priceStats: prices.length ? { min: Math.min(...prices), max: Math.max(...prices), first: prices[0] } : null,
+    };
+  });
+
+  // ---------- change events ----------
+  app.get<{ Querystring: { site_id?: string; type?: string; unseen?: string; limit?: string; before?: string } }>(
+    "/api/events",
+    async (req) => {
+      const { site_id, type, unseen, before } = req.query;
+      const limit = Math.min(500, Number(req.query.limit) || 100);
+      const where: string[] = [];
+      const params: any[] = [];
+      if (site_id) {
+        where.push("e.site_id = ?");
+        params.push(Number(site_id));
+      }
+      if (type) {
+        const types = type.split(",").filter((t) => (EVENT_TYPES as string[]).includes(t));
+        if (types.length) {
+          where.push(`e.type IN (${types.map(() => "?").join(",")})`);
+          params.push(...types);
+        }
+      }
+      if (unseen === "1") where.push("e.seen = 0");
+      if (before) {
+        where.push("e.id < ?");
+        params.push(Number(before));
+      }
+      const rows = db()
+        .prepare(`${EVENT_SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY e.id DESC LIMIT ?`)
+        .all(...params, limit) as Row[];
+      return rows.map(eventRow);
+    },
+  );
+
+  app.get<{ Params: { id: string } }>("/api/events/:id", async (req) => {
+    const r = db().prepare(`${EVENT_SELECT} WHERE e.id = ?`).get(Number(req.params.id)) as Row | undefined;
+    if (!r) throw notFound("Event");
+    return eventRow(r);
+  });
+
+  app.post<{ Body: { ids?: number[]; site_id?: number; all?: boolean } }>("/api/events/mark-seen", async (req) => {
+    const b = req.body ?? {};
+    if (b.all) db().prepare("UPDATE change_events SET seen = 1 WHERE seen = 0").run();
+    else if (b.site_id) db().prepare("UPDATE change_events SET seen = 1 WHERE site_id = ?").run(b.site_id);
+    else if (b.ids?.length) {
+      db().prepare(`UPDATE change_events SET seen = 1 WHERE id IN (${b.ids.map(() => "?").join(",")})`).run(...b.ids.map(Number));
+    }
+    return { ok: true };
+  });
+
+  // ---------- notification channels & rules ----------
+  app.get("/api/channels", async () => {
+    const d = db();
+    const rows = d.prepare("SELECT * FROM notification_channels ORDER BY id").all() as Row[];
+    return rows.map((r) => ({
+      ...redactChannel(r),
+      rules: (d.prepare("SELECT * FROM notification_rules WHERE channel_id = ? ORDER BY id").all(r.id) as Row[]).map((x) => ({
+        ...x,
+        event_types: parseJson(x.event_types, null),
+      })),
+    }));
+  });
+
+  const mergeSecrets = (type: string, incoming: Record<string, any>, existing: Record<string, any>) => {
+    const out = { ...incoming };
+    for (const f of getChannelType(type).fields) if (f.type === "password" && out[f.key] === "••••••") out[f.key] = existing[f.key];
+    return out;
+  };
+
+  app.post<{ Body: { name?: string; type: string; config?: Record<string, any> } }>("/api/channels", async (req, reply) => {
+    const t = getChannelType(req.body?.type);
+    const r = db()
+      .prepare("INSERT INTO notification_channels (name, type, config) VALUES (?, ?, ?)")
+      .run(req.body.name || t.name, t.id, JSON.stringify(req.body.config ?? {}));
+    reply.status(201);
+    return redactChannel(db().prepare("SELECT * FROM notification_channels WHERE id = ?").get(Number(r.lastInsertRowid)) as Row);
+  });
+
+  app.patch<{ Params: { id: string }; Body: Record<string, any> }>("/api/channels/:id", async (req) => {
+    const id = Number(req.params.id);
+    const ch = db().prepare("SELECT * FROM notification_channels WHERE id = ?").get(id) as Row | undefined;
+    if (!ch) throw notFound("Channel");
+    const b = req.body ?? {};
+    const cfg = b.config ? mergeSecrets(ch.type, b.config, parseJson(ch.config, {})) : parseJson(ch.config, {});
+    db()
+      .prepare("UPDATE notification_channels SET name = ?, config = ?, enabled = ? WHERE id = ?")
+      .run(b.name ?? ch.name, JSON.stringify(cfg), b.enabled == null ? ch.enabled : b.enabled ? 1 : 0, id);
+    return redactChannel(db().prepare("SELECT * FROM notification_channels WHERE id = ?").get(id) as Row);
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/channels/:id", async (req) => {
+    db().prepare("DELETE FROM notification_channels WHERE id = ?").run(Number(req.params.id));
+    return { ok: true };
+  });
+
+  app.post<{ Params: { id: string } }>("/api/channels/:id/test", async (req) => {
+    const ch = db().prepare("SELECT * FROM notification_channels WHERE id = ?").get(Number(req.params.id)) as Row | undefined;
+    if (!ch) throw notFound("Channel");
+    try {
+      await getChannelType(ch.type).send(parseJson(ch.config, {}), [testEvent()]);
+      db().prepare("UPDATE notification_channels SET last_sent_at = ?, last_error = NULL WHERE id = ?").run(nowIso(), ch.id);
+      return { ok: true };
+    } catch (e: any) {
+      db().prepare("UPDATE notification_channels SET last_error = ? WHERE id = ?").run(String(e?.message ?? e), ch.id);
+      throw bad(`Test failed: ${e?.message ?? e}`);
+    }
+  });
+
+  app.post<{ Params: { id: string }; Body: Record<string, any> }>("/api/channels/:id/rules", async (req, reply) => {
+    const b = req.body ?? {};
+    const types = Array.isArray(b.event_types) ? b.event_types.filter((t: string) => (EVENT_TYPES as string[]).includes(t)) : null;
+    const r = db()
+      .prepare("INSERT INTO notification_rules (channel_id, site_id, event_types, min_change_pct, keywords) VALUES (?, ?, ?, ?, ?)")
+      .run(
+        Number(req.params.id),
+        b.site_id ? Number(b.site_id) : null,
+        types?.length ? JSON.stringify(types) : null,
+        b.min_change_pct ? Number(b.min_change_pct) : null,
+        b.keywords ? String(b.keywords) : null,
+      );
+    reply.status(201);
+    return { id: Number(r.lastInsertRowid) };
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/rules/:id", async (req) => {
+    db().prepare("DELETE FROM notification_rules WHERE id = ?").run(Number(req.params.id));
+    return { ok: true };
+  });
+
+  // ---------- settings / backup ----------
+  app.get("/api/settings", async () => getSettings());
+  app.put<{ Body: Record<string, any> }>("/api/settings", async (req) => updateSettings(req.body ?? {}));
+
+  app.get("/api/export", async (_req, reply) => {
+    const d = db();
+    reply.header("Content-Disposition", `attachment; filename="webwatch-config-${nowIso().slice(0, 10)}.json"`);
+    return {
+      app: "webwatch",
+      version: VERSION,
+      exportedAt: nowIso(),
+      settings: getSettings(),
+      sites: (d.prepare("SELECT name, url, adapter, config, interval_minutes, enabled FROM sites").all() as Row[]).map((s) => ({
+        ...s,
+        config: parseJson(s.config, {}),
+        enabled: !!s.enabled,
+      })),
+      channels: (d.prepare("SELECT id, name, type, config, enabled FROM notification_channels").all() as Row[]).map((c) => ({
+        ...c,
+        config: parseJson(c.config, {}),
+        enabled: !!c.enabled,
+        rules: (d.prepare("SELECT site_id, event_types, min_change_pct, keywords FROM notification_rules WHERE channel_id = ?").all(c.id) as Row[]).map(
+          (r) => ({ ...r, event_types: parseJson(r.event_types, null) }),
+        ),
+      })),
+    };
+  });
+
+  app.post<{ Body: any }>("/api/import", async (req) => {
+    const data = req.body as any;
+    if (data?.app !== "webwatch") throw bad("This is not a WebWatch export file");
+    const d = db();
+    let sites = 0;
+    let channels = 0;
+    tx(d, () => {
+      if (data.settings) updateSettings(data.settings);
+      for (const s of data.sites ?? []) {
+        if (!adapters.some((a) => a.id === s.adapter)) continue;
+        d.prepare("INSERT INTO sites (name, url, adapter, config, interval_minutes, enabled, next_check_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+          s.name, s.url, s.adapter, JSON.stringify(s.config ?? {}), Number(s.interval_minutes) || 60, s.enabled ? 1 : 0, nowIso());
+        sites++;
+      }
+      for (const c of data.channels ?? []) {
+        if (!channelTypes.some((t) => t.id === c.type)) continue;
+        const r = d.prepare("INSERT INTO notification_channels (name, type, config, enabled) VALUES (?, ?, ?, ?)").run(
+          c.name, c.type, JSON.stringify(c.config ?? {}), c.enabled ? 1 : 0);
+        for (const rule of c.rules ?? []) {
+          // site ids differ between installs; imported rules apply to all sites
+          d.prepare("INSERT INTO notification_rules (channel_id, site_id, event_types, min_change_pct, keywords) VALUES (?, NULL, ?, ?, ?)").run(
+            Number(r.lastInsertRowid), rule.event_types ? JSON.stringify(rule.event_types) : null, rule.min_change_pct ?? null, rule.keywords ?? null);
+        }
+        channels++;
+      }
+    });
+    return { ok: true, sites, channels };
+  });
+}
