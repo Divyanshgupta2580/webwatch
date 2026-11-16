@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, Search } from "lucide-react";
+import { LoaderCircle, MousePointerClick, Search } from "lucide-react";
 import { api, ScanPreview, Site, SystemInfo } from "../lib/api";
 import { PageHeader } from "../components/Layout";
 import { ConfigForm } from "../components/ConfigForm";
@@ -112,6 +112,27 @@ export function AddSite() {
         </button>
       </form>
       <ErrorNote error={detect.error} />
+
+      {/* Offered only when the automatic readers couldn't find products. */}
+      {result && !detect.isPending && (result.adapter === "page" || result.count === 0) && adapter !== "selector" && (
+        <section className="panel mb-6 flex flex-wrap items-center justify-between gap-4 border-tag p-5" style={{ borderColor: "var(--tag)" }}>
+          <div className="max-w-prose">
+            <h2 className="text-lg font-bold">We couldn't find products automatically</h2>
+            <p className="mt-1 text-sm text-muted">
+              This site doesn't use a storefront WebWatch recognises. You can show it where the products are by clicking on them, or just watch
+              the page's text for changes (below).
+            </p>
+            {!sys.data?.browser && (
+              <p className="mt-2 text-sm text-sold">
+                Picking products needs the headless browser. Run <code>npm run install-browser</code> in the WebWatch folder, then restart.
+              </p>
+            )}
+          </div>
+          <button className="btn btn-primary" disabled={!sys.data?.browser} onClick={() => nav(`/sites/pick?url=${encodeURIComponent(result.url ?? url)}`)}>
+            <MousePointerClick size={16} /> Pick products on the page
+          </button>
+        </section>
+      )}
 
       {result && (
         <div className="grid gap-6 lg:grid-cols-[1fr_22rem]">

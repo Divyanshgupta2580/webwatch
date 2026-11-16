@@ -187,8 +187,19 @@ export async function registerRoutes(app: FastifyInstance) {
       .prepare("INSERT INTO sites (name, url, adapter, config, interval_minutes, enabled, next_check_at) VALUES (?, ?, ?, ?, ?, 1, ?)")
       .run(name, url, b.adapter, JSON.stringify(b.config ?? {}), interval, nowIso());
     const id = Number(r.lastInsertRowid);
+    // "Only watch these" (from the visual picker): applied once the baseline check has recorded the products.
+    const watchOnly: string[] | null = Array.isArray(b.watch_only) ? b.watch_only.map(String).slice(0, 5000) : null;
+    if (watchOnly || b.auto_watch_new === false) {
+      db().prepare("UPDATE sites SET auto_watch_new = ? WHERE id = ?").run(watchOnly || b.auto_watch_new === false ? 0 : 1, id);
+    }
     // Run the first (baseline) check right away in the background.
-    void runCheck(id);
+    void runCheck(id).then(() => {
+      if (!watchOnly) return;
+      const keep = new Set(watchOnly);
+      const rows = db().prepare("SELECT id, external_id FROM products WHERE site_id = ?").all(id) as Row[];
+      const set = db().prepare("UPDATE products SET watched = ? WHERE id = ?");
+      tx(db(), () => rows.forEach((p) => set.run(keep.has(p.external_id) ? 1 : 0, p.id)));
+    });
     reply.status(201);
     return getSite(id);
   });

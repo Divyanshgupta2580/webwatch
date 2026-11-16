@@ -23,7 +23,7 @@ export async function browserAvailable(): Promise<boolean> {
   return available;
 }
 
-async function getBrowser(): Promise<Browser> {
+export async function getBrowser(): Promise<Browser> {
   if (!(await browserAvailable())) {
     throw new FetchError(
       "Headless browser not installed. Run `npm run install-browser` in the WebWatch folder, then restart.",
@@ -33,10 +33,28 @@ async function getBrowser(): Promise<Browser> {
     const { chromium } = await import("playwright");
     browserPromise = chromium.launch({ headless: true });
   }
-  // Close the browser after 2 idle minutes to save memory.
-  if (idleTimer) clearTimeout(idleTimer);
-  idleTimer = setTimeout(closeBrowser, 120_000);
+  // Close the browser after 2 idle minutes to save memory (unless something holds it open).
+  scheduleIdleClose();
   return browserPromise;
+}
+
+let holds = 0;
+function scheduleIdleClose() {
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => (holds > 0 ? scheduleIdleClose() : void closeBrowser()), 120_000);
+  idleTimer.unref?.();
+}
+
+/** Keep the browser open (e.g. while a picker session is active). Returns a release function. */
+export function holdBrowser(): () => void {
+  holds++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    holds = Math.max(0, holds - 1);
+    scheduleIdleClose();
+  };
 }
 
 export async function closeBrowser() {
