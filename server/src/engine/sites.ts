@@ -7,6 +7,7 @@ export function toSite(r: Row): SiteRow {
     config: parseJson(r.config, {}),
     enabled: !!r.enabled,
     baseline_done: !!r.baseline_done,
+    auto_watch_new: r.auto_watch_new == null ? true : !!r.auto_watch_new,
   };
 }
 

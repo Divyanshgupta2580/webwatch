@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { getDb, nowIso, parseJson, Row, tx } from "../db/index.js";
 import { getAdapter, liveContext, AdapterContext } from "../adapters/index.js";
+import type { ScanHints } from "../adapters/types.js";
 import { diffProducts, KnownProduct, KnownVariant, DetectedEvent } from "../diff/products.js";
 import { textDiff } from "../diff/text.js";
 import { paths } from "../config.js";
@@ -85,29 +86,33 @@ export function applyProductScan(site: SiteRow, scan: ScanResult, at = nowIso())
     const diff = diffProducts(known, scan.products, { complete: scan.complete, baseline: !site.baseline_done });
 
     const insertProduct = db.prepare(
-      `INSERT INTO products (site_id, external_id, title, url, image, currency, price, compare_at_price, available, quantity, variants, first_seen_at, last_seen_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO products (site_id, external_id, title, url, image, currency, price, compare_at_price, available, quantity, variants,
+         first_seen_at, last_seen_at, watched, product_type, tags)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const updateProduct = db.prepare(
       `UPDATE products SET title = ?, url = ?, image = ?, currency = ?, price = ?, compare_at_price = ?, available = ?, quantity = ?,
-         variants = ?, last_seen_at = ?, removed_at = NULL, missing_count = 0 WHERE id = ?`,
+         variants = ?, last_seen_at = ?, removed_at = NULL, missing_count = 0, product_type = ?, tags = ? WHERE id = ?`,
     );
     const insertState = db.prepare("INSERT INTO product_states (product_id, at, price, available, quantity) VALUES (?, ?, ?, ?, ?)");
 
     const newProductIds = new Map<number, ProductSnapshot>();
+    // Baseline: everything starts watched (the user then picks). Later: follow the site's auto-watch setting.
+    const watchNew = !site.baseline_done || site.auto_watch_new ? 1 : 0;
     for (const p of scan.products) {
       const k = idByExt.get(p.externalId);
       const variants = p.variants ? JSON.stringify(p.variants) : null;
+      const tags = p.tags?.length ? p.tags.join(", ") : null;
       if (!k) {
         const r = insertProduct.run(site.id, p.externalId, p.title, p.url ?? null, p.image ?? null, p.currency ?? null, p.price,
-          p.compareAtPrice ?? null, b(p.available), p.quantity, variants, at, at);
+          p.compareAtPrice ?? null, b(p.available), p.quantity, variants, at, at, watchNew, p.productType ?? null, tags);
         const id = Number(r.lastInsertRowid);
         idByExt.set(p.externalId, { id } as KnownProduct);
         insertState.run(id, at, p.price, b(p.available), p.quantity);
         newProductIds.set(id, p);
       } else {
         updateProduct.run(p.title, p.url ?? null, p.image ?? null, p.currency ?? null, p.price, p.compareAtPrice ?? null,
-          b(p.available), p.quantity, variants, at, k.id);
+          b(p.available), p.quantity, variants, at, p.productType ?? null, tags, k.id);
         // Only record history when something changed — keeps the table small.
         if (k.price !== p.price || k.available !== p.available || k.quantity !== p.quantity || k.removedAt) {
           insertState.run(k.id, at, p.price, b(p.available), p.quantity);
@@ -210,6 +215,14 @@ async function screenshotNewProducts(site: SiteRow, newProducts: Map<number, Pro
   }
 }
 
+/** Tell adapters which products are watched (only when the user has narrowed it down). */
+function scanHints(siteId: number): ScanHints {
+  const unwatched = (getDb().prepare("SELECT COUNT(*) c FROM products WHERE site_id = ? AND watched = 0").get(siteId) as Row).c;
+  if (!unwatched) return {};
+  const rows = getDb().prepare("SELECT external_id FROM products WHERE site_id = ? AND watched = 1").all(siteId) as Row[];
+  return { watchedIds: new Set(rows.map((r) => r.external_id)) };
+}
+
 export async function runCheck(siteId: number, ctx: AdapterContext = liveContext(), opts: { notify?: boolean } = {}): Promise<CheckOutcome> {
   const site = getSite(siteId);
   if (!site) throw new Error(`Site ${siteId} not found`);
@@ -221,7 +234,7 @@ export async function runCheck(siteId: number, ctx: AdapterContext = liveContext
   const runId = Number(run.lastInsertRowid);
   try {
     const adapter = getAdapter(site.adapter);
-    const scan = await adapter.scan(site.url, site.config, ctx);
+    const scan = await adapter.scan(site.url, site.config, ctx, scanHints(siteId));
     let eventIds: number[] = [];
     if (scan.page) {
       eventIds = applyPageScan(site, scan.page);

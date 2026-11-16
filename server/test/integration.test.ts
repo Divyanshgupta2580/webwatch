@@ -111,7 +111,7 @@ describe("store monitoring flow", () => {
     store = store.filter((p) => p.id !== 2);
     expect((await api("POST", `/api/sites/${siteId}/check`)).body.changes).toBe(0);
     expect((await api("POST", `/api/sites/${siteId}/check`)).body.changes).toBe(1);
-    const removed = (await api("GET", `/api/sites/${siteId}/products?filter=removed`)).body;
+    const removed = (await api("GET", `/api/sites/${siteId}/products?filter=removed`)).body.items;
     expect(removed.map((p: any) => p.title)).toEqual(["Product 2"]);
   });
 
@@ -121,7 +121,7 @@ describe("store monitoring flow", () => {
     const r = await api("POST", `/api/sites/${siteId}/check`);
     expect(r.body.status).toBe("error");
     store = saved;
-    const active = (await api("GET", `/api/sites/${siteId}/products`)).body;
+    const active = (await api("GET", `/api/sites/${siteId}/products`)).body.items;
     expect(active).toHaveLength(3);
   });
 
@@ -175,8 +175,56 @@ describe("per-variant tracking", () => {
     expect(m).toMatchObject({ low: 35, high: 40, available: false });
     expect(p.variants.find((v: any) => v.title === "S").history).toHaveLength(1);
 
-    const list = (await api("GET", `/api/sites/${siteId}/products`)).body;
+    const list = (await api("GET", `/api/sites/${siteId}/products`)).body.items;
     expect(list.find((x: any) => x.title === "Tee")).toMatchObject({ price: 30, price_max: 35, variant_count: 2 });
+  });
+});
+
+describe("choosing products to watch", () => {
+  let siteId: number;
+  const pick = (id: number) => (getDb().prepare("SELECT * FROM products WHERE site_id = ? AND external_id = ?").get(siteId, String(id)) as Row);
+
+  it("everything is watched after the baseline; the chooser can narrow it down", async () => {
+    store = [product(70, "10.00"), product(71, "20.00"), product(72, "30.00")];
+    const { body } = await api("POST", "/api/sites", { url: `${base}/`, adapter: "shopify", name: "Chooser store" });
+    siteId = body.id;
+    await waitIdle(siteId);
+    expect((await api("GET", `/api/sites/${siteId}/product-facets`)).body).toMatchObject({ total: 3, watched: 3 });
+
+    // unwatch everything over $15 by filter, then re-watch one by id
+    const r = await api("POST", `/api/sites/${siteId}/products/watch`, { watched: false, filter: { min_price: 15 } });
+    expect(r.body.updated).toBe(2);
+    await api("POST", `/api/sites/${siteId}/products/watch`, { watched: true, ids: [pick(72).id] });
+    const watchedOnly = (await api("GET", `/api/sites/${siteId}/products?watched=1`)).body;
+    expect(watchedOnly.items.map((p: any) => p.title).sort()).toEqual(["Product 70", "Product 72"]);
+    expect(watchedOnly.total).toBe(2);
+  });
+
+  it("unwatched products change silently; new products still alert", async () => {
+    store = [product(70, "10.00"), product(71, "5.00", false), product(72, "30.00"), product(73, "40.00")];
+    const r = await api("POST", `/api/sites/${siteId}/check`);
+    const events = (await api("GET", `/api/events?site_id=${siteId}`)).body;
+    expect(eventTypes(events)).toEqual(["NEW:Product 73"]);
+    expect(r.body.changes).toBe(1);
+    // history is still kept for the unwatched product
+    const p71 = (await api("GET", `/api/products/${pick(71).id}`)).body;
+    expect(p71.history.map((h: any) => h.price)).toEqual([20, 5]);
+    expect(pick(73).watched).toBe(1); // auto-watch is on by default
+  });
+
+  it("with auto-watch off, new products alert but aren't watched", async () => {
+    await api("PATCH", `/api/sites/${siteId}`, { auto_watch_new: false });
+    store = [...store, product(74, "50.00")];
+    await api("POST", `/api/sites/${siteId}/check`);
+    expect(pick(74).watched).toBe(0);
+    const events = (await api("GET", `/api/events?site_id=${siteId}&type=NEW`)).body;
+    expect(events.map((e: any) => e.title)).toContain("Product 74");
+  });
+
+  it("pages through large product lists", async () => {
+    const page = (await api("GET", `/api/sites/${siteId}/products?limit=2&offset=2&sort=price`)).body;
+    expect(page.total).toBe(5);
+    expect(page.items.map((p: any) => p.title)).toEqual(["Product 72", "Product 73"]);
   });
 });
 
@@ -199,8 +247,8 @@ describe("page watch", () => {
 describe("backup", () => {
   it("exports and re-imports configuration", async () => {
     const exp = (await api("GET", "/api/export")).body;
-    expect(exp.sites).toHaveLength(3);
+    expect(exp.sites).toHaveLength(4);
     const imp = await api("POST", "/api/import", exp);
-    expect(imp.body).toMatchObject({ ok: true, sites: 3, channels: 1 });
+    expect(imp.body).toMatchObject({ ok: true, sites: 4, channels: 1 });
   });
 });

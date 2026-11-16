@@ -45,7 +45,50 @@ function eventRow(r: Row) {
   return { ...e, snapshot: r.snapshot, seen: !!r.seen };
 }
 
-const EVENT_SELECT = `SELECT e.*, s.name AS site_name, p.currency, p.url AS product_url, p.image AS product_image
+interface ProductQuery {
+  filter?: string;
+  q?: string;
+  watched?: string | boolean;
+  type?: string;
+  min_price?: string | number;
+  max_price?: string | number;
+}
+
+/** Shared WHERE clause for listing products and bulk watch/unwatch. */
+function productWhere(siteId: number, f: ProductQuery): { where: string; params: any[] } {
+  const where = ["site_id = ?"];
+  const params: any[] = [siteId];
+  const filter = f.filter ?? "active";
+  if (filter === "removed") where.push("removed_at IS NOT NULL");
+  else if (filter !== "all") where.push("removed_at IS NULL");
+  if (filter === "in_stock") where.push("available = 1");
+  if (filter === "out_of_stock") where.push("available = 0");
+  if (filter === "new") {
+    where.push("first_seen_at >= ?");
+    params.push(new Date(Date.now() - 7 * 86400_000).toISOString());
+  }
+  if (f.q) {
+    where.push("(title LIKE ? OR tags LIKE ? OR product_type LIKE ?)");
+    params.push(`%${f.q}%`, `%${f.q}%`, `%${f.q}%`);
+  }
+  if (f.watched === "1" || f.watched === true) where.push("watched = 1");
+  if (f.watched === "0" || f.watched === false) where.push("watched = 0");
+  if (f.type) {
+    where.push("product_type = ?");
+    params.push(f.type);
+  }
+  if (f.min_price !== undefined && f.min_price !== "" && Number.isFinite(Number(f.min_price))) {
+    where.push("price >= ?");
+    params.push(Number(f.min_price));
+  }
+  if (f.max_price !== undefined && f.max_price !== "" && Number.isFinite(Number(f.max_price))) {
+    where.push("price <= ?");
+    params.push(Number(f.max_price));
+  }
+  return { where: where.join(" AND "), params };
+}
+
+const EVENT_SELECT =`SELECT e.*, s.name AS site_name, p.currency, p.url AS product_url, p.image AS product_image
   FROM change_events e JOIN sites s ON s.id = e.site_id LEFT JOIN products p ON p.id = e.product_id`;
 
 export async function registerRoutes(app: FastifyInstance) {
@@ -94,6 +137,7 @@ export async function registerRoutes(app: FastifyInstance) {
         `SELECT s.*,
           (SELECT COUNT(*) FROM products p WHERE p.site_id = s.id AND p.removed_at IS NULL) AS product_count,
           (SELECT COUNT(*) FROM products p WHERE p.site_id = s.id AND p.removed_at IS NULL AND p.available = 1) AS in_stock_count,
+          (SELECT COUNT(*) FROM products p WHERE p.site_id = s.id AND p.removed_at IS NULL AND p.watched = 1) AS watched_count,
           (SELECT COUNT(*) FROM change_events e WHERE e.site_id = s.id AND e.seen = 0) AS unseen_count,
           (SELECT MAX(at) FROM change_events e WHERE e.site_id = s.id) AS last_change_at
          FROM sites s ORDER BY s.name COLLATE NOCASE`,
@@ -157,7 +201,7 @@ export async function registerRoutes(app: FastifyInstance) {
     const counts = d
       .prepare(
         `SELECT COUNT(*) total, SUM(available = 1) in_stock, SUM(available = 0) out_of_stock,
-           SUM(first_seen_at >= ?) new_7d FROM products WHERE site_id = ? AND removed_at IS NULL`,
+           SUM(first_seen_at >= ?) new_7d, SUM(watched) watched FROM products WHERE site_id = ? AND removed_at IS NULL`,
       )
       .get(new Date(Date.now() - 7 * 86400_000).toISOString(), site.id) as Row;
     const removed = (d.prepare("SELECT COUNT(*) c FROM products WHERE site_id = ? AND removed_at IS NOT NULL").get(site.id) as Row).c;
@@ -179,10 +223,11 @@ export async function registerRoutes(app: FastifyInstance) {
       config: b.config != null ? b.config : site.config,
       interval: b.interval_minutes != null ? Math.max(s.minIntervalMinutes, Number(b.interval_minutes) || site.interval_minutes) : site.interval_minutes,
       enabled: b.enabled != null ? !!b.enabled : site.enabled,
+      autoWatch: b.auto_watch_new != null ? !!b.auto_watch_new : site.auto_watch_new,
     };
     db()
-      .prepare("UPDATE sites SET name = ?, url = ?, adapter = ?, config = ?, interval_minutes = ?, enabled = ? WHERE id = ?")
-      .run(next.name, next.url, next.adapter, JSON.stringify(next.config), next.interval, next.enabled ? 1 : 0, site.id);
+      .prepare("UPDATE sites SET name = ?, url = ?, adapter = ?, config = ?, interval_minutes = ?, enabled = ?, auto_watch_new = ? WHERE id = ?")
+      .run(next.name, next.url, next.adapter, JSON.stringify(next.config), next.interval, next.enabled ? 1 : 0, next.autoWatch ? 1 : 0, site.id);
     return getSite(site.id);
   });
 
@@ -198,24 +243,13 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   // ---------- products ----------
-  app.get<{ Params: { id: string }; Querystring: { filter?: string; q?: string; sort?: string } }>(
+  app.get<{ Params: { id: string }; Querystring: ProductQuery & { sort?: string; limit?: string; offset?: string } }>(
     "/api/sites/:id/products",
     async (req) => {
-      const { filter = "active", q, sort = "title" } = req.query;
-      const where = ["site_id = ?"];
-      const params: any[] = [Number(req.params.id)];
-      if (filter === "removed") where.push("removed_at IS NOT NULL");
-      else if (filter !== "all") where.push("removed_at IS NULL");
-      if (filter === "in_stock") where.push("available = 1");
-      if (filter === "out_of_stock") where.push("available = 0");
-      if (filter === "new") {
-        where.push("first_seen_at >= ?");
-        params.push(new Date(Date.now() - 7 * 86400_000).toISOString());
-      }
-      if (q) {
-        where.push("title LIKE ?");
-        params.push(`%${q}%`);
-      }
+      const { sort = "title" } = req.query;
+      const { where, params } = productWhere(Number(req.params.id), req.query);
+      const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 100));
+      const offset = Math.max(0, Number(req.query.offset) || 0);
       const order =
         { price: "price IS NULL, price", price_desc: "price DESC", newest: "first_seen_at DESC", updated: "last_seen_at DESC" }[sort] ??
         "title COLLATE NOCASE";
@@ -224,10 +258,56 @@ export async function registerRoutes(app: FastifyInstance) {
           `SELECT products.*,
              (SELECT MAX(v.price) FROM variants v WHERE v.product_id = products.id AND v.removed_at IS NULL) AS price_max,
              (SELECT COUNT(*) FROM variants v WHERE v.product_id = products.id AND v.removed_at IS NULL) AS variant_count
-           FROM products WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 2000`,
+           FROM products WHERE ${where} ORDER BY ${order}, id LIMIT ? OFFSET ?`,
         )
-        .all(...params) as Row[];
-      return rows.map(({ variants: _legacy, ...r }) => ({ ...r, available: r.available == null ? null : !!r.available }));
+        .all(...params, limit, offset) as Row[];
+      const total = (db().prepare(`SELECT COUNT(*) c FROM products WHERE ${where}`).get(...params) as Row).c;
+      return {
+        total,
+        items: rows.map(({ variants: _legacy, ...r }) => ({ ...r, available: r.available == null ? null : !!r.available, watched: !!r.watched })),
+      };
+    },
+  );
+
+  /** Counts and categories for the product chooser. */
+  app.get<{ Params: { id: string } }>("/api/sites/:id/product-facets", async (req) => {
+    const id = Number(req.params.id);
+    const d = db();
+    const c = d
+      .prepare("SELECT COUNT(*) total, SUM(watched) watched FROM products WHERE site_id = ? AND removed_at IS NULL")
+      .get(id) as Row;
+    const types = d
+      .prepare(
+        `SELECT product_type AS name, COUNT(*) count FROM products WHERE site_id = ? AND removed_at IS NULL AND product_type IS NOT NULL AND product_type != ''
+         GROUP BY product_type ORDER BY count DESC, name LIMIT 100`,
+      )
+      .all(id);
+    return { total: c.total ?? 0, watched: c.watched ?? 0, types };
+  });
+
+  /** Watch / unwatch products by id, or everything matching a filter. */
+  app.post<{ Params: { id: string }; Body: { watched: boolean; ids?: number[]; filter?: ProductQuery } }>(
+    "/api/sites/:id/products/watch",
+    async (req) => {
+      const siteId = Number(req.params.id);
+      if (!getSite(siteId)) throw notFound("Site");
+      const b = req.body ?? ({} as any);
+      if (typeof b.watched !== "boolean") throw bad("watched must be true or false");
+      const flag = b.watched ? 1 : 0;
+      let changes = 0;
+      if (Array.isArray(b.ids)) {
+        if (!b.ids.length) return { updated: 0 };
+        const ids = b.ids.map(Number).filter(Number.isFinite);
+        changes = Number(
+          db()
+            .prepare(`UPDATE products SET watched = ? WHERE site_id = ? AND id IN (${ids.map(() => "?").join(",")})`)
+            .run(flag, siteId, ...ids).changes,
+        );
+      } else {
+        const { where, params } = productWhere(siteId, b.filter ?? {});
+        changes = Number(db().prepare(`UPDATE products SET watched = ? WHERE ${where}`).run(flag, ...params).changes);
+      }
+      return { updated: changes };
     },
   );
 

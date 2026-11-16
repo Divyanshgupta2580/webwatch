@@ -8,6 +8,7 @@ import { Overview } from "./pages/Overview";
 import { Sites } from "./pages/Sites";
 import { AddSite } from "./pages/AddSite";
 import { SiteDetail } from "./pages/SiteDetail";
+import { ChooseProducts } from "./pages/ChooseProducts";
 import { ProductDetail } from "./pages/ProductDetail";
 import { ChangeDetail, Changes } from "./pages/Changes";
 import { Notifications } from "./pages/Notifications";
@@ -42,6 +43,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="sites" element={<Sites />} />
             <Route path="sites/new" element={<AddSite />} />
             <Route path="sites/:id" element={<SiteDetail />} />
+            <Route path="sites/:id/choose" element={<ChooseProducts />} />
             <Route path="products/:id" element={<ProductDetail />} />
             <Route path="changes" element={<Changes />} />
             <Route path="changes/:id" element={<ChangeDetail />} />

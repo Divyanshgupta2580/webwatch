@@ -21,6 +21,9 @@ export interface ProductSnapshot {
   /** Only present when the store publishes stock counts. */
   quantity: number | null;
   variants?: Variant[];
+  /** Store category / product type, used for filtering when choosing products. */
+  productType?: string;
+  tags?: string[];
 }
 
 export interface ScanResult {
@@ -68,6 +71,7 @@ export interface SiteRow {
   interval_minutes: number;
   enabled: boolean;
   baseline_done: boolean;
+  auto_watch_new: boolean;
   last_checked_at: string | null;
   next_check_at: string | null;
   last_status: string | null;

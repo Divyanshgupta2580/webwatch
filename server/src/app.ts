@@ -26,10 +26,12 @@ export async function buildApp() {
 
   const indexHtml = path.join(config.webDist, "index.html");
   if (fs.existsSync(indexHtml)) {
-    await app.register(fastifyStatic, { root: config.webDist, prefix: "/", wildcard: false });
-    // SPA fallback: unknown non-API GETs serve the dashboard.
+    // wildcard (default) serves files added after startup too, e.g. a rebuilt bundle with new hashes.
+    await app.register(fastifyStatic, { root: config.webDist, prefix: "/" });
+    // SPA fallback: unknown non-API page URLs serve the dashboard. Missing files (/x.js) stay 404.
     app.setNotFoundHandler((req, reply) => {
-      if (req.method === "GET" && !req.url.startsWith("/api/")) {
+      const pathname = req.url.split("?")[0];
+      if (req.method === "GET" && !pathname.startsWith("/api/") && !/\.[a-z0-9]+$/i.test(pathname)) {
         reply.type("text/html").send(fs.readFileSync(indexHtml));
       } else reply.status(404).send({ error: "Not found" });
     });

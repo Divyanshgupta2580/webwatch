@@ -37,6 +37,7 @@ export interface Site {
   interval_minutes: number;
   enabled: boolean;
   baseline_done: boolean;
+  auto_watch_new: boolean;
   last_checked_at: string | null;
   next_check_at: string | null;
   last_status: "ok" | "error" | null;
@@ -44,13 +45,14 @@ export interface Site {
   running: boolean;
   product_count?: number;
   in_stock_count?: number;
+  watched_count?: number;
   unseen_count?: number;
   last_change_at?: string | null;
 }
 
 export interface SiteDetail extends Site {
   runs: { id: number; started_at: string; finished_at: string; status: string; error: string | null; item_count: number; change_count: number }[];
-  counts: { total: number; in_stock: number; out_of_stock: number; new_7d: number; removed: number };
+  counts: { total: number; in_stock: number; out_of_stock: number; new_7d: number; removed: number; watched: number };
   page?: { at: string; text: string };
 }
 
@@ -84,9 +86,23 @@ export interface Product {
   quantity: number | null;
   price_max?: number | null;
   variant_count?: number;
+  watched: boolean;
+  product_type: string | null;
+  tags: string | null;
   first_seen_at: string;
   last_seen_at: string;
   removed_at: string | null;
+}
+
+export interface ProductPage {
+  total: number;
+  items: Product[];
+}
+
+export interface ProductFacets {
+  total: number;
+  watched: number;
+  types: { name: string; count: number }[];
 }
 
 export interface ProductDetail extends Product {

@@ -171,4 +171,15 @@ CREATE TABLE variant_states (
 CREATE INDEX idx_variant_states ON variant_states(variant_id, at);
 `,
   },
+  {
+    version: 4,
+    name: "choose which products to watch",
+    sql: `
+ALTER TABLE products ADD COLUMN watched INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE products ADD COLUMN product_type TEXT;
+ALTER TABLE products ADD COLUMN tags TEXT;
+ALTER TABLE sites ADD COLUMN auto_watch_new INTEGER NOT NULL DEFAULT 1;
+CREATE INDEX idx_products_site_watch ON products(site_id, removed_at, watched);
+`,
+  },
 ];

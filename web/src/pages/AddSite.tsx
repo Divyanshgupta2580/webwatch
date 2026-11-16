@@ -84,7 +84,8 @@ export function AddSite() {
     mutationFn: () => api.post<Site>("/api/sites", { url, name, adapter, config, interval_minutes: intervalMin }),
     onSuccess: (s) => {
       qc.invalidateQueries();
-      nav(`/sites/${s.id}`);
+      // Product stores go to step 2 (choose products); page watches go straight to the site.
+      nav(s.adapter === "page" ? `/sites/${s.id}` : `/sites/${s.id}/choose?new=1`);
     },
   });
 

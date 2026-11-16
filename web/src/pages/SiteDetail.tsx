@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
-import { api, ChangeEvent, Product, SiteDetail as SiteDetailT, SystemInfo } from "../lib/api";
+import { InfiniteData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ExternalLink, Eye, EyeOff, ListChecks, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
+import { api, ChangeEvent, ProductPage, SiteDetail as SiteDetailT, SystemInfo } from "../lib/api";
 import { PageHeader } from "../components/Layout";
 import { EventList } from "../components/EventItem";
 import { ConfigForm } from "../components/ConfigForm";
@@ -20,16 +20,42 @@ const FILTERS = [
   ["removed", "Removed"],
 ] as const;
 
-function Products({ siteId }: { siteId: number }) {
+function Products({ siteId, counts }: { siteId: number; counts: SiteDetailT["counts"] }) {
+  const qc = useQueryClient();
   const [filter, setFilter] = useState("active");
   const [q, setQ] = useState("");
   const [sort, setSort] = useState("title");
-  const { data, isLoading } = useQuery({
-    queryKey: ["products", siteId, filter, q, sort],
-    queryFn: () => api.get<Product[]>(`/api/sites/${siteId}/products?filter=${filter}&sort=${sort}&q=${encodeURIComponent(q)}`),
+  const key = ["products", siteId, filter, q, sort];
+  const list = useInfiniteQuery({
+    queryKey: key,
+    queryFn: ({ pageParam }) =>
+      api.get<ProductPage>(`/api/sites/${siteId}/products?filter=${filter}&sort=${sort}&q=${encodeURIComponent(q)}&limit=100&offset=${pageParam}`),
+    initialPageParam: 0,
+    getNextPageParam: (last, all) => (all.length * 100 < last.total ? all.length * 100 : undefined),
   });
+  const watch = useMutation({
+    mutationFn: ({ id, watched }: { id: number; watched: boolean }) => api.post(`/api/sites/${siteId}/products/watch`, { ids: [id], watched }),
+    onMutate: ({ id, watched }) =>
+      qc.setQueryData<InfiniteData<ProductPage>>(key, (d) =>
+        d && { ...d, pages: d.pages.map((p) => ({ ...p, items: p.items.map((it) => (it.id === id ? { ...it, watched } : it)) })) },
+      ),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["site", siteId] }),
+  });
+  const data = list.data?.pages.flatMap((p) => p.items);
+  const total = list.data?.pages[0]?.total ?? 0;
+  const isLoading = list.isLoading;
   return (
     <>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-sunken px-4 py-3">
+        <span>
+          Watching <strong className="num">{Number(counts.watched ?? 0).toLocaleString()}</strong> of{" "}
+          <span className="num">{Number(counts.total ?? 0).toLocaleString()}</span> products for price and stock changes. New products always
+          alert you.
+        </span>
+        <Link to={`/sites/${siteId}/choose`} className="btn">
+          <ListChecks size={15} /> Choose products
+        </Link>
+      </div>
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <div className="flex flex-wrap gap-1 rounded-lg bg-sunken p-1" role="group" aria-label="Filter products">
           {FILTERS.map(([v, l]) => (
@@ -58,8 +84,17 @@ function Products({ siteId }: { siteId: number }) {
       ) : (
         <ul className="divide-y divide-line">
           {data.map((p) => (
-            <li key={p.id}>
-              <Link to={`/products/${p.id}`} className="flex items-center gap-4 py-3 hover:bg-sunken/50">
+            <li key={p.id} className="flex items-center gap-1">
+              <button
+                className={`shrink-0 rounded-md p-2 ${p.watched ? "text-ink" : "text-muted/60"} hover:bg-sunken`}
+                onClick={() => watch.mutate({ id: p.id, watched: !p.watched })}
+                aria-pressed={p.watched}
+                aria-label={p.watched ? `Stop watching ${p.title}` : `Watch ${p.title}`}
+                title={p.watched ? "Watching. Click to stop" : "Not watched. Click to watch"}
+              >
+                {p.watched ? <Eye size={17} /> : <EyeOff size={17} />}
+              </button>
+              <Link to={`/products/${p.id}`} className={`flex min-w-0 flex-1 items-center gap-4 py-3 hover:bg-sunken/50 ${p.watched ? "" : "opacity-60"}`}>
                 <Thumb src={p.image} />
                 <div className="min-w-0 flex-1">
                   <div className="truncate font-medium">{p.title}</div>
@@ -82,7 +117,13 @@ function Products({ siteId }: { siteId: number }) {
           ))}
         </ul>
       )}
-      {data && data.length >= 2000 && <p className="pt-3 text-sm text-muted">Showing the first 2,000. Use search to narrow down.</p>}
+      {list.hasNextPage && (
+        <div className="pt-4 text-center">
+          <button className="btn" onClick={() => list.fetchNextPage()} disabled={list.isFetchingNextPage}>
+            Show more ({(total - (data?.length ?? 0)).toLocaleString()} left)
+          </button>
+        </div>
+      )}
     </>
   );
 }
@@ -247,7 +288,7 @@ export function SiteDetail() {
       </div>
 
       <section className="panel p-5">
-        {current === "products" && <Products siteId={id} />}
+        {current === "products" && <Products siteId={id} counts={s.counts} />}
         {current === "changes" && (
           <>
             {isPage && s.page && (

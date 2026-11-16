@@ -139,6 +139,8 @@ body {
   }
 }
 
+/* Component classes live in a layer so Tailwind utilities (w-auto, max-w-*, …) can override them. */
+@layer components {
 .input {
   width: 100%;
   border: 1px solid var(--line);
@@ -191,4 +193,5 @@ body {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 12px;
+}
 }

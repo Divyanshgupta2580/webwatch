@@ -25,6 +25,8 @@ export function mapWooProduct(p: any): ProductSnapshot {
     available: typeof p.is_in_stock === "boolean" ? p.is_in_stock : null,
     // WooCommerce only reveals the count when stock is low ("Only 3 left").
     quantity: numberOrNull(p.low_stock_remaining),
+    productType: p.categories?.[0]?.name ? cleanText(String(p.categories[0].name)) : undefined,
+    tags: (p.tags ?? []).map((x: any) => cleanText(String(x?.name ?? ""))).filter(Boolean),
   };
 }
 
