@@ -145,6 +145,41 @@ describe("store monitoring flow", () => {
   });
 });
 
+describe("per-variant tracking", () => {
+  const tee = (m: string, mAvail = true) => ({
+    id: 50, title: "Tee", handle: "tee", images: [],
+    variants: [
+      { id: 501, title: "S", price: "30.00", available: true },
+      { id: 502, title: "M", price: m, available: mAvail },
+    ],
+  });
+  let siteId: number;
+
+  it("tracks a non-cheapest variant's price and keeps per-variant history", async () => {
+    store = [product(60, "5.00"), tee("40.00")];
+    const { body } = await api("POST", "/api/sites", { url: `${base}/`, adapter: "shopify", name: "Variant store" });
+    siteId = body.id;
+    await waitIdle(siteId);
+    store = [product(60, "5.00"), tee("35.00", false)];
+    const r = await api("POST", `/api/sites/${siteId}/check`);
+    expect(r.body.changes).toBe(2);
+    const events = (await api("GET", `/api/events?site_id=${siteId}`)).body;
+    expect(eventTypes(events)).toEqual(["OUT_OF_STOCK:Tee", "PRICE_DROP:Tee"]);
+    const drop = events.find((e: any) => e.type === "PRICE_DROP");
+    expect(drop.details.variants).toEqual([{ id: "502", title: "M", old: 40, new: 35, pct: -12.5 }]);
+
+    const pid = (getDb().prepare("SELECT id FROM products WHERE external_id = '50'").get() as Row).id;
+    const p = (await api("GET", `/api/products/${pid}`)).body;
+    const m = p.variants.find((v: any) => v.title === "M");
+    expect(m.history.map((h: any) => h.price)).toEqual([40, 35]);
+    expect(m).toMatchObject({ low: 35, high: 40, available: false });
+    expect(p.variants.find((v: any) => v.title === "S").history).toHaveLength(1);
+
+    const list = (await api("GET", `/api/sites/${siteId}/products`)).body;
+    expect(list.find((x: any) => x.title === "Tee")).toMatchObject({ price: 30, price_max: 35, variant_count: 2 });
+  });
+});
+
 describe("page watch", () => {
   it("diffs page text", async () => {
     const { body } = await api("POST", "/api/sites", { url: `${base}/news`, adapter: "page", name: "News", config: { selector: "main" } });
@@ -164,8 +199,8 @@ describe("page watch", () => {
 describe("backup", () => {
   it("exports and re-imports configuration", async () => {
     const exp = (await api("GET", "/api/export")).body;
-    expect(exp.sites).toHaveLength(2);
+    expect(exp.sites).toHaveLength(3);
     const imp = await api("POST", "/api/import", exp);
-    expect(imp.body).toMatchObject({ ok: true, sites: 2, channels: 1 });
+    expect(imp.body).toMatchObject({ ok: true, sites: 3, channels: 1 });
   });
 });

@@ -138,4 +138,37 @@ CREATE TABLE push_subscriptions (
 );
 `,
   },
+  {
+    version: 3,
+    name: "per-variant tracking",
+    sql: `
+CREATE TABLE variants (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id       INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  external_id      TEXT NOT NULL,
+  title            TEXT NOT NULL,
+  sku              TEXT,
+  price            REAL,
+  compare_at_price REAL,
+  available        INTEGER,
+  quantity         INTEGER,
+  first_seen_at    TEXT NOT NULL,
+  last_seen_at     TEXT NOT NULL,
+  removed_at       TEXT,
+  missing_count    INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (product_id, external_id)
+);
+CREATE INDEX idx_variants_product ON variants(product_id);
+
+CREATE TABLE variant_states (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  variant_id  INTEGER NOT NULL REFERENCES variants(id) ON DELETE CASCADE,
+  at          TEXT NOT NULL,
+  price       REAL,
+  available   INTEGER,
+  quantity    INTEGER
+);
+CREATE INDEX idx_variant_states ON variant_states(variant_id, at);
+`,
+  },
 ];

@@ -7,7 +7,7 @@ import { PageHeader } from "../components/Layout";
 import { EventList } from "../components/EventItem";
 import { ConfigForm } from "../components/ConfigForm";
 import { ErrorNote, Loading, SiteStatus, Stock, Thumb } from "../components/bits";
-import { ADAPTER_LABEL, dateTime, hostOf, interval, money, timeAgo } from "../lib/format";
+import { ADAPTER_LABEL, dateTime, hostOf, interval, money, priceRange, timeAgo } from "../lib/format";
 import { INTERVALS } from "./AddSite";
 
 type Tab = "products" | "changes" | "history" | "settings";
@@ -65,7 +65,7 @@ function Products({ siteId }: { siteId: number }) {
                   <div className="truncate font-medium">{p.title}</div>
                   <div className="text-xs text-muted">
                     {p.removed_at ? `Removed ${timeAgo(p.removed_at)}` : `First seen ${timeAgo(p.first_seen_at)}`}
-                    {p.variants && `, ${p.variants.length} variants`}
+                    {(p.variant_count ?? 0) > 1 && `, ${p.variant_count} options`}
                   </div>
                 </div>
                 <div className="text-right">
@@ -73,7 +73,7 @@ function Products({ siteId }: { siteId: number }) {
                     {p.compare_at_price && p.compare_at_price > (p.price ?? 0) && (
                       <s className="mr-1.5 text-sm font-normal text-muted">{money(p.compare_at_price, p.currency)}</s>
                     )}
-                    {money(p.price, p.currency)}
+                    {priceRange(p.price, p.price_max, p.currency)}
                   </div>
                   <Stock available={p.available} quantity={p.quantity} />
                 </div>

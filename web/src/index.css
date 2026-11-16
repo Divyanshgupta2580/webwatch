@@ -36,6 +36,15 @@
   --sold: #c25a0c;
   --new: #2c55c9;
   --focus: #2c55c9;
+  /* Categorical series (variant lines) — validated for CVD separation on this surface. */
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --series-6: #008300;
+  --series-7: #6250d6;
+  --series-8: #e34948;
   color-scheme: light;
 }
 
@@ -54,6 +63,14 @@
   --sold: #ff9d4d;
   --new: #7d9cff;
   --focus: #7d9cff;
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #008300;
+  --series-7: #9085e9;
+  --series-8: #e66767;
   color-scheme: dark;
 }
 

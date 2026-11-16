@@ -15,6 +15,7 @@ export function mapShopifyProduct(p: any, base: string): ProductSnapshot {
     id: String(v.id),
     title: v.title === "Default Title" ? p.title : String(v.title ?? ""),
     price: parsePrice(v.price),
+    compareAtPrice: parsePrice(v.compare_at_price),
     available: typeof v.available === "boolean" ? v.available : null,
     quantity: numberOrNull(v.inventory_quantity),
     sku: v.sku || undefined,
@@ -32,7 +33,7 @@ export function mapShopifyProduct(p: any, base: string): ProductSnapshot {
     compareAtPrice: compare.length ? Math.min(...compare) : null,
     available: avail.length ? avail.some(Boolean) : null,
     quantity: qtys.length && qtys.every((q) => q != null) ? qtys.reduce((a, b) => a! + b!, 0) : null,
-    variants: variants.length > 1 ? variants : undefined,
+    variants: variants.length ? variants : undefined,
   };
 }
 

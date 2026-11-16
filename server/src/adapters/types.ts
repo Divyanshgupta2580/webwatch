@@ -18,6 +18,12 @@ export interface ConfigField {
   help?: string;
 }
 
+/** Extra information from WebWatch that adapters may use to save requests. */
+export interface ScanHints {
+  /** externalIds the user is watching; undefined = all. */
+  watchedIds?: Set<string>;
+}
+
 export interface Adapter {
   id: string;
   name: string;
@@ -25,5 +31,5 @@ export interface Adapter {
   configFields: ConfigField[];
   /** Cheap check whether this adapter can handle the URL. */
   detect(url: string, ctx: AdapterContext): Promise<boolean>;
-  scan(url: string, config: Record<string, any>, ctx: AdapterContext): Promise<ScanResult>;
+  scan(url: string, config: Record<string, any>, ctx: AdapterContext, hints?: ScanHints): Promise<ScanResult>;
 }

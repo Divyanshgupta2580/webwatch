@@ -3,7 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { getDb, nowIso, parseJson, Row, tx } from "../db/index.js";
 import { getAdapter, liveContext, AdapterContext } from "../adapters/index.js";
-import { diffProducts, KnownProduct, DetectedEvent } from "../diff/products.js";
+import { diffProducts, KnownProduct, KnownVariant, DetectedEvent } from "../diff/products.js";
 import { textDiff } from "../diff/text.js";
 import { paths } from "../config.js";
 import { getSettings } from "../settings.js";
@@ -51,6 +51,24 @@ export function applyProductScan(site: SiteRow, scan: ScanResult, at = nowIso())
   const db = getDb();
   return tx(db, () => {
     const knownRows = db.prepare("SELECT * FROM products WHERE site_id = ?").all(site.id) as Row[];
+    const variantRows = db
+      .prepare("SELECT v.* FROM variants v JOIN products p ON p.id = v.product_id WHERE p.site_id = ?")
+      .all(site.id) as Row[];
+    const variantsByProduct = new Map<number, KnownVariant[]>();
+    for (const v of variantRows) {
+      const list = variantsByProduct.get(v.product_id) ?? [];
+      list.push({
+        id: v.id,
+        externalId: v.external_id,
+        title: v.title,
+        price: v.price,
+        available: fromB(v.available),
+        quantity: v.quantity,
+        removedAt: v.removed_at,
+        missingCount: v.missing_count,
+      });
+      variantsByProduct.set(v.product_id, list);
+    }
     const known: KnownProduct[] = knownRows.map((r) => ({
       id: r.id,
       externalId: r.external_id,
@@ -58,9 +76,10 @@ export function applyProductScan(site: SiteRow, scan: ScanResult, at = nowIso())
       price: r.price,
       available: fromB(r.available),
       quantity: r.quantity,
-      variants: parseJson(r.variants, null),
+      variants: variantsByProduct.get(r.id) ?? [],
       removedAt: r.removed_at,
       missingCount: r.missing_count,
+      watched: r.watched == null ? true : !!r.watched,
     }));
     const idByExt = new Map(known.map((k) => [k.externalId, k]));
     const diff = diffProducts(known, scan.products, { complete: scan.complete, baseline: !site.baseline_done });
@@ -99,6 +118,46 @@ export function applyProductScan(site: SiteRow, scan: ScanResult, at = nowIso())
     for (const [ext, count] of diff.missing) markMissing.run(count, idByExt.get(ext)!.id);
     const markRemoved = db.prepare("UPDATE products SET removed_at = ?, missing_count = missing_count + 1 WHERE id = ?");
     for (const ext of diff.removed) markRemoved.run(at, idByExt.get(ext)!.id);
+
+    // ---- variants: upsert, history, missing/removed ----
+    const insertVariant = db.prepare(
+      `INSERT INTO variants (product_id, external_id, title, sku, price, compare_at_price, available, quantity, first_seen_at, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const updateVariant = db.prepare(
+      `UPDATE variants SET title = ?, sku = ?, price = ?, compare_at_price = ?, available = ?, quantity = ?, last_seen_at = ?,
+         removed_at = NULL, missing_count = 0 WHERE id = ?`,
+    );
+    const insertVState = db.prepare("INSERT INTO variant_states (variant_id, at, price, available, quantity) VALUES (?, ?, ?, ?, ?)");
+    for (const p of scan.products) {
+      if (!p.variants?.length) continue;
+      const productId = idByExt.get(p.externalId)!.id;
+      const knownVariants = new Map((variantsByProduct.get(productId) ?? []).map((v) => [v.externalId, v]));
+      for (const v of p.variants) {
+        const kv = knownVariants.get(v.id);
+        if (!kv) {
+          const r = insertVariant.run(productId, v.id, v.title, v.sku ?? null, v.price, v.compareAtPrice ?? null, b(v.available), v.quantity, at, at);
+          insertVState.run(Number(r.lastInsertRowid), at, v.price, b(v.available), v.quantity);
+        } else {
+          updateVariant.run(v.title, v.sku ?? null, v.price, v.compareAtPrice ?? null, b(v.available), v.quantity, at, kv.id);
+          if (kv.price !== v.price || kv.available !== v.available || kv.quantity !== v.quantity || kv.removedAt) {
+            insertVState.run(kv.id, at, v.price, b(v.available), v.quantity);
+          }
+        }
+      }
+    }
+    const variantId = (productExt: string, variantExt: string) =>
+      (variantsByProduct.get(idByExt.get(productExt)!.id) ?? []).find((v) => v.externalId === variantExt)?.id;
+    const markVMissing = db.prepare("UPDATE variants SET missing_count = ? WHERE id = ?");
+    for (const [pExt, m] of diff.variantMissing) for (const [vExt, count] of m) {
+      const id = variantId(pExt, vExt);
+      if (id) markVMissing.run(count, id);
+    }
+    const markVRemoved = db.prepare("UPDATE variants SET removed_at = ?, missing_count = missing_count + 1 WHERE id = ?");
+    for (const [pExt, list] of diff.variantRemoved) for (const vExt of list) {
+      const id = variantId(pExt, vExt);
+      if (id) markVRemoved.run(at, id);
+    }
 
     const eventIds = diff.events.map((e) => insertEvent(site.id, idByExt.get(e.externalId)?.id ?? null, e, at));
     return { eventIds, newProductIds };

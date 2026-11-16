@@ -5,7 +5,15 @@ import { api, ProductDetail as ProductDetailT } from "../lib/api";
 import { EventList } from "../components/EventItem";
 import { PriceChart } from "../components/PriceChart";
 import { ErrorNote, Loading, Stock } from "../components/bits";
-import { dateTime, money, timeAgo } from "../lib/format";
+import { dateTime, money, priceRange, timeAgo } from "../lib/format";
+import { VariantChart } from "../components/VariantChart";
+import type { Variant } from "../lib/api";
+
+/** Lowest and highest current price across options still on sale. */
+function activeRange(vs: Variant[]): [number | null, number | null] {
+  const ps = vs.filter((v) => !v.removed_at && v.price != null).map((v) => v.price!);
+  return ps.length ? [Math.min(...ps), Math.max(...ps)] : [null, null];
+}
 
 export function ProductDetail() {
   const id = Number(useParams().id);
@@ -29,7 +37,9 @@ export function ProductDetail() {
             {p.title}
           </h1>
           <div className="mt-4 flex flex-wrap items-center gap-4">
-            <span className="price-tag text-xl">{money(p.price, p.currency)}</span>
+            <span className="price-tag text-xl">
+              {p.variants ? priceRange(...activeRange(p.variants), p.currency) : money(p.price, p.currency)}
+            </span>
             {p.compare_at_price && p.compare_at_price > (p.price ?? 0) && <s className="num text-muted">{money(p.compare_at_price, p.currency)}</s>}
             <Stock available={p.available} quantity={p.quantity} />
             {p.removed_at && <span className="rounded-md bg-sunken px-2 py-0.5 text-sm text-muted">Removed {timeAgo(p.removed_at)}</span>}
@@ -63,27 +73,49 @@ export function ProductDetail() {
       </div>
 
       <section className="panel mb-6 p-5">
-        <h2 className="mb-4 text-lg font-bold">Price history</h2>
-        <PriceChart product={p} />
+        <h2 className="mb-4 text-lg font-bold">Price history{p.variants && " by option"}</h2>
+        {p.variants ? <VariantChart variants={p.variants} currency={p.currency} /> : <PriceChart product={p} />}
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        {p.variants && (
-          <section className="panel p-5">
-            <h2 className="mb-3 text-lg font-bold">Variants</h2>
-            <ul className="divide-y divide-line">
+      {p.variants && (
+        <section className="panel mb-6 overflow-x-auto p-5">
+          <h2 className="mb-3 text-lg font-bold">Options</h2>
+          <table className="w-full min-w-[32rem] text-left text-sm">
+            <thead className="text-muted">
+              <tr>
+                <th className="pb-2 font-medium">Option</th>
+                <th className="pb-2 text-right font-medium">Now</th>
+                <th className="pb-2 text-right font-medium">Lowest seen</th>
+                <th className="pb-2 text-right font-medium">Highest seen</th>
+                <th className="pb-2 pl-4 font-medium">Stock</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
               {p.variants.map((v) => (
-                <li key={v.id} className="flex items-center justify-between gap-3 py-2">
-                  <span className="truncate">{v.title}</span>
-                  <span className="flex items-center gap-3">
-                    <span className="num text-sm font-semibold">{money(v.price, p.currency)}</span>
+                <tr key={v.id} className={v.removed_at ? "text-muted" : ""}>
+                  <td className="py-2 pr-3">
+                    {v.title}
+                    {v.removed_at && <span className="ml-2 text-xs">(removed {timeAgo(v.removed_at)})</span>}
+                  </td>
+                  <td className="num py-2 text-right font-semibold">
+                    {v.compare_at_price && v.compare_at_price > (v.price ?? 0) && (
+                      <s className="mr-1.5 font-normal text-muted">{money(v.compare_at_price, p.currency)}</s>
+                    )}
+                    {money(v.price, p.currency)}
+                  </td>
+                  <td className="num py-2 text-right text-drop">{money(v.low, p.currency)}</td>
+                  <td className="num py-2 text-right text-rise">{money(v.high, p.currency)}</td>
+                  <td className="py-2 pl-4">
                     <Stock available={v.available} quantity={v.quantity} />
-                  </span>
-                </li>
+                  </td>
+                </tr>
               ))}
-            </ul>
-          </section>
-        )}
+            </tbody>
+          </table>
+        </section>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-2">
         <section className="panel p-5">
           <h2 className="mb-3 text-lg font-bold">Availability over time</h2>
           <ul className="space-y-1.5 text-sm">

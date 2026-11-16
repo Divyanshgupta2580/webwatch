@@ -46,6 +46,8 @@ export const EVENT_LABEL: Record<EventType, string> = {
   BACK_IN_STOCK: "Back in stock",
   OUT_OF_STOCK: "Sold out",
   QTY_CHANGE: "Stock level",
+  VARIANT_ADDED: "New option",
+  VARIANT_REMOVED: "Option removed",
   PAGE_CHANGED: "Page changed",
 };
 
@@ -59,6 +61,8 @@ export const EVENT_COLOR: Record<EventType, string> = {
   BACK_IN_STOCK: "text-stock",
   OUT_OF_STOCK: "text-sold",
   QTY_CHANGE: "text-stock",
+  VARIANT_ADDED: "text-new",
+  VARIANT_REMOVED: "text-muted",
   PAGE_CHANGED: "text-ink",
 };
 
@@ -77,3 +81,21 @@ export const hostOf = (url: string) => {
     return url;
   }
 };
+
+/** Names of the variants an event is about (older events stored plain strings). */
+export function variantNames(details: Record<string, any> | undefined): string[] {
+  const v = details?.variants;
+  return Array.isArray(v) ? v.map((x: any) => (typeof x === "string" ? x : x?.title)).filter(Boolean) : [];
+}
+
+export function variantList(details: Record<string, any> | undefined, max = 3): string {
+  const names = variantNames(details);
+  return names.length <= max ? names.join(", ") : `${names.slice(0, max).join(", ")} +${names.length - max} more`;
+}
+
+/** "$12.00" or "$12.00–$20.00" for products with several options. */
+export function priceRange(min: number | null | undefined, max: number | null | undefined, currency?: string | null): string {
+  if (min == null) return money(max, currency);
+  if (max == null || Math.abs(max - min) < 0.005) return money(min, currency);
+  return `${money(min, currency)}–${money(max, currency)}`;
+}

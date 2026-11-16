@@ -7,6 +7,8 @@ export type EventType =
   | "BACK_IN_STOCK"
   | "OUT_OF_STOCK"
   | "QTY_CHANGE"
+  | "VARIANT_ADDED"
+  | "VARIANT_REMOVED"
   | "PAGE_CHANGED";
 
 export interface ConfigField {
@@ -53,11 +55,19 @@ export interface SiteDetail extends Site {
 }
 
 export interface Variant {
-  id: string;
+  id: number;
+  external_id: string;
   title: string;
+  sku: string | null;
   price: number | null;
+  compare_at_price: number | null;
   available: boolean | null;
   quantity: number | null;
+  first_seen_at: string;
+  removed_at: string | null;
+  low: number | null;
+  high: number | null;
+  history: { at: string; price: number | null; available: boolean | null; quantity: number | null }[];
 }
 
 export interface Product {
@@ -72,13 +82,15 @@ export interface Product {
   compare_at_price: number | null;
   available: boolean | null;
   quantity: number | null;
-  variants: Variant[] | null;
+  price_max?: number | null;
+  variant_count?: number;
   first_seen_at: string;
   last_seen_at: string;
   removed_at: string | null;
 }
 
 export interface ProductDetail extends Product {
+  variants: Variant[] | null;
   site_name: string;
   history: { at: string; price: number | null; available: boolean | null; quantity: number | null }[];
   events: ChangeEvent[];

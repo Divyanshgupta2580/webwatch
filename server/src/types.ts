@@ -2,6 +2,7 @@ export interface Variant {
   id: string;
   title: string;
   price: number | null;
+  compareAtPrice?: number | null;
   available: boolean | null;
   quantity: number | null;
   sku?: string;
@@ -40,6 +41,8 @@ export type EventType =
   | "BACK_IN_STOCK"
   | "OUT_OF_STOCK"
   | "QTY_CHANGE"
+  | "VARIANT_ADDED"
+  | "VARIANT_REMOVED"
   | "PAGE_CHANGED";
 
 export const EVENT_TYPES: EventType[] = [
@@ -51,6 +54,8 @@ export const EVENT_TYPES: EventType[] = [
   "BACK_IN_STOCK",
   "OUT_OF_STOCK",
   "QTY_CHANGE",
+  "VARIANT_ADDED",
+  "VARIANT_REMOVED",
   "PAGE_CHANGED",
 ];
 

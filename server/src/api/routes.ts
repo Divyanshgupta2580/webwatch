@@ -220,9 +220,14 @@ export async function registerRoutes(app: FastifyInstance) {
         { price: "price IS NULL, price", price_desc: "price DESC", newest: "first_seen_at DESC", updated: "last_seen_at DESC" }[sort] ??
         "title COLLATE NOCASE";
       const rows = db()
-        .prepare(`SELECT * FROM products WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 2000`)
+        .prepare(
+          `SELECT products.*,
+             (SELECT MAX(v.price) FROM variants v WHERE v.product_id = products.id AND v.removed_at IS NULL) AS price_max,
+             (SELECT COUNT(*) FROM variants v WHERE v.product_id = products.id AND v.removed_at IS NULL) AS variant_count
+           FROM products WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 2000`,
+        )
         .all(...params) as Row[];
-      return rows.map((r) => ({ ...r, available: r.available == null ? null : !!r.available, variants: parseJson(r.variants, null) }));
+      return rows.map(({ variants: _legacy, ...r }) => ({ ...r, available: r.available == null ? null : !!r.available }));
     },
   );
 
@@ -232,16 +237,40 @@ export async function registerRoutes(app: FastifyInstance) {
       Number(req.params.id),
     ) as Row | undefined;
     if (!p) throw notFound("Product");
+    const toBool = (v: unknown) => (v == null ? null : !!v);
     const history = d.prepare("SELECT at, price, available, quantity FROM product_states WHERE product_id = ? ORDER BY at").all(p.id) as Row[];
     const events = (d.prepare(`${EVENT_SELECT} WHERE e.product_id = ? ORDER BY e.id DESC LIMIT 100`).all(p.id) as Row[]).map(eventRow);
-    const prices = history.map((h) => h.price).filter((x) => x != null) as number[];
+    const vrows = d.prepare("SELECT * FROM variants WHERE product_id = ? ORDER BY removed_at IS NOT NULL, id").all(p.id) as Row[];
+    const vstates = d
+      .prepare("SELECT vs.variant_id, vs.at, vs.price, vs.available, vs.quantity FROM variant_states vs JOIN variants v ON v.id = vs.variant_id WHERE v.product_id = ? ORDER BY vs.at")
+      .all(p.id) as Row[];
+    const variants = vrows.map((v) => {
+      const h = vstates.filter((s) => s.variant_id === v.id).map((s) => ({ at: s.at, price: s.price, available: toBool(s.available), quantity: s.quantity }));
+      const vp = h.map((x) => x.price).filter((x): x is number => x != null);
+      return {
+        id: v.id,
+        external_id: v.external_id,
+        title: v.title,
+        sku: v.sku,
+        price: v.price,
+        compare_at_price: v.compare_at_price,
+        available: toBool(v.available),
+        quantity: v.quantity,
+        first_seen_at: v.first_seen_at,
+        removed_at: v.removed_at,
+        low: vp.length ? Math.min(...vp) : null,
+        high: vp.length ? Math.max(...vp) : null,
+        history: h,
+      };
+    });
+    const prices = [...history.map((h) => h.price), ...vstates.map((s) => s.price)].filter((x) => x != null) as number[];
     return {
       ...p,
-      available: p.available == null ? null : !!p.available,
-      variants: parseJson(p.variants, null),
-      history: history.map((h) => ({ ...h, available: h.available == null ? null : !!h.available })),
+      available: toBool(p.available),
+      variants: variants.length > 1 ? variants : null,
+      history: history.map((h) => ({ ...h, available: toBool(h.available) })),
       events,
-      priceStats: prices.length ? { min: Math.min(...prices), max: Math.max(...prices), first: prices[0] } : null,
+      priceStats: prices.length ? { min: Math.min(...prices), max: Math.max(...prices), first: history[0]?.price ?? prices[0] } : null,
     };
   });
 

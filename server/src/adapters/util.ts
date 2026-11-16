@@ -121,6 +121,20 @@ export function productFromJsonLd(node: any, pageUrl: string): ProductSnapshot |
   if (!offers.length && variants.length) {
     offers.push(...variants.map((v) => ({ price: v.price, availability: v.available ? "InStock" : "OutOfStock" })));
   }
+  // Several offers on one Product (e.g. one per size) are tracked as variants.
+  if (!variants.length && offers.length > 1) {
+    offers.forEach((o: any, i: number) => {
+      const price = parsePrice(o?.price ?? o?.lowPrice);
+      variants.push({
+        id: String(o?.sku ?? o?.["@id"] ?? o?.gtin13 ?? o?.url ?? i),
+        title: cleanText(o?.name ?? o?.itemOffered?.name ?? o?.sku ?? `Option ${i + 1}`),
+        price,
+        available: parseAvailability(o?.availability),
+        quantity: numberOrNull(o?.inventoryLevel?.value ?? o?.inventoryLevel),
+        sku: o?.sku,
+      });
+    });
+  }
 
   const prices = offers.map((o) => parsePrice(o?.price ?? o?.lowPrice)).filter((p): p is number => p != null);
   const avail = offers.map((o) => parseAvailability(o?.availability)).filter((a): a is boolean => a != null);

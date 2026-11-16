@@ -25,6 +25,8 @@ export const EVENT_META: Record<EventType, { label: string; emoji: string; color
   BACK_IN_STOCK: { label: "Back in stock", emoji: "✅", color: 0x22c55e, tag: "white_check_mark" },
   OUT_OF_STOCK: { label: "Sold out", emoji: "⛔", color: 0xf97316, tag: "no_entry" },
   QTY_CHANGE: { label: "Stock level", emoji: "🔢", color: 0x0ea5e9, tag: "1234" },
+  VARIANT_ADDED: { label: "New option", emoji: "➕", color: 0x3b82f6, tag: "heavy_plus_sign" },
+  VARIANT_REMOVED: { label: "Option removed", emoji: "➖", color: 0x6b7280, tag: "heavy_minus_sign" },
   PAGE_CHANGED: { label: "Page changed", emoji: "📝", color: 0xeab308, tag: "memo" },
 };
 
@@ -42,20 +44,51 @@ export function money(v: string | null, currency: string | null): string {
   return n.toFixed(2);
 }
 
+/** Variant names from an event (older events stored plain strings). */
+export function variantNames(e: { details?: Record<string, any> }): string[] {
+  const v = e.details?.variants;
+  return Array.isArray(v) ? v.map((x: any) => (typeof x === "string" ? x : x?.title)).filter(Boolean) : [];
+}
+
+/** "S, M, L" or "S, M and 4 more". */
+export function variantList(e: { details?: Record<string, any> }, max = 3): string {
+  const names = variantNames(e);
+  if (names.length <= max) return names.join(", ");
+  return `${names.slice(0, max).join(", ")} and ${names.length - max} more`;
+}
+
 /** "$20.00 → $15.00 (-25%)" style detail for one event. */
 export function eventDetail(e: NotifyEvent): string {
+  const which = variantList(e);
   switch (e.type) {
     case "NEW":
     case "RELISTED":
       return e.newValue ? money(e.newValue, e.currency) : "";
     case "PRICE_DROP":
-    case "PRICE_INCREASE":
-      return `${money(e.oldValue, e.currency)} → ${money(e.newValue, e.currency)}${
-        e.details?.pct != null ? ` (${e.details.pct > 0 ? "+" : ""}${e.details.pct}%)` : ""
-      }`;
+    case "PRICE_INCREASE": {
+      const vs = e.details?.variants as any[] | undefined;
+      const sameChange = vs?.length && vs.every((v) => v.old === vs[0].old && v.new === vs[0].new);
+      const range =
+        vs?.length && !sameChange
+          ? `${vs.length} options, up to ${e.details!.pct > 0 ? "+" : ""}${e.details!.pct}%`
+          : `${money(e.oldValue, e.currency)} → ${money(e.newValue, e.currency)}${
+              e.details?.pct != null ? ` (${e.details.pct > 0 ? "+" : ""}${e.details.pct}%)` : ""
+            }`;
+      return which ? `${which}: ${range}` : range;
+    }
     case "BACK_IN_STOCK":
-      return e.details?.variants ? `Variants: ${e.details.variants.join(", ")}` : "";
+      return which ? `Restocked: ${which}` : "";
+    case "OUT_OF_STOCK":
+      return which ? (e.details?.all ? "All options sold out" : `Sold out: ${which}`) : "";
+    case "VARIANT_ADDED":
+      return which;
+    case "VARIANT_REMOVED":
+      return which;
     case "QTY_CHANGE":
+      if (which) {
+        const d = Number(e.details?.delta ?? 0);
+        return `${which}: ${d > 0 ? "+" : ""}${d} in stock`;
+      }
       return `${e.oldValue} → ${e.newValue} left`;
     case "PAGE_CHANGED":
       return `+${e.details?.added ?? 0} / -${e.details?.removed ?? 0} lines`;
