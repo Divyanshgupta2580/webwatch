@@ -26,6 +26,13 @@ export interface CheckOutcome {
 const running = new Set<number>();
 export const isRunning = (siteId: number) => running.has(siteId);
 
+/** Minutes to wait after `errors` consecutive failures: interval × 2^(errors-1), capped at 24 h. */
+export function backoffMinutes(interval: number, errors: number): number {
+  if (errors <= 1) return interval;
+  return Math.min(1440, interval * 2 ** Math.min(errors - 1, 10));
+}
+const formatWait = (m: number) => (m >= 120 ? `${Math.round(m / 60)} h` : `${m} min`);
+
 const b = (v: boolean | null | undefined) => (v == null ? null : v ? 1 : 0);
 const fromB = (v: unknown) => (v == null ? null : !!v);
 
@@ -249,7 +256,7 @@ export async function runCheck(siteId: number, ctx: AdapterContext = liveContext
     }
     const finished = nowIso();
     db.prepare(
-      "UPDATE sites SET last_checked_at = ?, next_check_at = ?, last_status = 'ok', last_error = ?, baseline_done = 1 WHERE id = ?",
+      "UPDATE sites SET last_checked_at = ?, next_check_at = ?, last_status = 'ok', last_error = ?, baseline_done = 1, error_count = 0 WHERE id = ?",
     ).run(finished, nextCheckAt(site.interval_minutes), scan.warnings?.length ? scan.warnings.join(" ") : null, siteId);
     db.prepare("UPDATE check_runs SET finished_at = ?, status = 'ok', item_count = ?, change_count = ? WHERE id = ?").run(
       finished, scan.page ? 1 : scan.products.length, eventIds.length, runId);
@@ -259,8 +266,11 @@ export async function runCheck(siteId: number, ctx: AdapterContext = liveContext
   } catch (e: any) {
     const msg = String(e?.message ?? e);
     const finished = nowIso();
-    db.prepare("UPDATE sites SET last_checked_at = ?, next_check_at = ?, last_status = 'error', last_error = ? WHERE id = ?").run(
-      finished, nextCheckAt(site.interval_minutes), msg, siteId);
+    // Back off on repeated failures (blocked, down, layout changed): interval × 2ⁿ, at most a day.
+    const errors = (Number((db.prepare("SELECT error_count FROM sites WHERE id = ?").get(siteId) as Row)?.error_count) || 0) + 1;
+    const wait = backoffMinutes(site.interval_minutes, errors);
+    db.prepare("UPDATE sites SET last_checked_at = ?, next_check_at = ?, last_status = 'error', last_error = ?, error_count = ? WHERE id = ?").run(
+      finished, nextCheckAt(wait), errors > 1 ? `${msg} (failed ${errors} times in a row; next try in ${formatWait(wait)})` : msg, errors, siteId);
     db.prepare("UPDATE check_runs SET finished_at = ?, status = 'error', error = ? WHERE id = ?").run(finished, msg, runId);
     log.warn(`Check of "${site.name}" failed: ${msg}`);
     return { status: "error", error: msg, items: 0, changes: 0, eventIds: [], warnings: [] };

@@ -4,28 +4,64 @@ import { getDb, nowIso, Row } from "../db/index.js";
 import { getSettings } from "../settings.js";
 import { paths } from "../config.js";
 import { isRunning, runCheck } from "./checker.js";
+import { flushDigests } from "../notify/dispatcher.js";
 import { log } from "../log.js";
 
 let timer: NodeJS.Timeout | null = null;
 let lastCleanup = 0;
 const active = new Set<Promise<unknown>>();
+/** Hosts with a scheduled check in progress — never hit the same store twice at once. */
+const busyHosts = new Set<string>();
 
-async function tick() {
+export const hostOf = (url: string) => {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return url;
+  }
+};
+
+/** Pick due sites, oldest first, at most one per host, up to the free slots. Exported for tests. */
+export function pickDue(due: { id: number; url: string }[], free: number, busy: Set<string>, running: (id: number) => boolean) {
+  const picked: { id: number; host: string }[] = [];
+  const hosts = new Set(busy);
+  for (const s of due) {
+    if (picked.length >= free) break;
+    if (running(s.id)) continue;
+    const host = hostOf(s.url);
+    if (hosts.has(host)) continue;
+    hosts.add(host);
+    picked.push({ id: s.id, host });
+  }
+  return picked;
+}
+
+export async function tick() {
   const s = getSettings();
   const free = s.maxConcurrentChecks - active.size;
   if (free > 0) {
+    // Look further ahead than `free` so sites sharing a busy host don't block others.
     const due = getDb()
       .prepare(
-        `SELECT id FROM sites WHERE enabled = 1 AND (next_check_at IS NULL OR next_check_at <= ?)
+        `SELECT id, url FROM sites WHERE enabled = 1 AND (next_check_at IS NULL OR next_check_at <= ?)
          ORDER BY COALESCE(next_check_at, '') LIMIT ?`,
       )
-      .all(nowIso(), free + active.size) as Row[];
-    for (const { id } of due) {
-      if (active.size >= s.maxConcurrentChecks) break;
-      if (isRunning(id)) continue;
-      const p = runCheck(id).catch((e) => log.error(e)).finally(() => active.delete(p));
+      .all(nowIso(), free * 10 + 20) as { id: number; url: string }[];
+    for (const { id, host } of pickDue(due, free, busyHosts, isRunning)) {
+      busyHosts.add(host);
+      const p = runCheck(id)
+        .catch((e) => log.error(e))
+        .finally(() => {
+          busyHosts.delete(host);
+          active.delete(p);
+        });
       active.add(p);
     }
+  }
+  try {
+    await flushDigests();
+  } catch (e) {
+    log.error("Sending digests failed", e);
   }
   if (Date.now() - lastCleanup > 6 * 3600_000) {
     lastCleanup = Date.now();
@@ -35,6 +71,12 @@ async function tick() {
       log.error("Cleanup failed", e);
     }
   }
+}
+
+/** Ask for checks soon, spread out so a batch doesn't hit everything at the same moment. */
+export function scheduleSoon(ids: number[], spacingSeconds = 15) {
+  const stmt = getDb().prepare("UPDATE sites SET next_check_at = ? WHERE id = ?");
+  ids.forEach((id, i) => stmt.run(new Date(Date.now() + i * spacingSeconds * 1000).toISOString(), id));
 }
 
 /** Delete old events/snapshots/runs past the retention window. Price history is kept. */

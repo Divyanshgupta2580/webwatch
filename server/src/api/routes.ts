@@ -3,6 +3,9 @@ import { getDb, nowIso, parseJson, Row, tx } from "../db/index.js";
 import { adapters, detectAdapter, getAdapter, liveContext } from "../adapters/index.js";
 import { runCheck, isRunning } from "../engine/checker.js";
 import { getSite, toSite } from "../engine/sites.js";
+import { scheduleSoon } from "../engine/scheduler.js";
+import { bulkJobs, startBulkAdd } from "../engine/bulk.js";
+import { parseTags } from "../notify/dispatcher.js";
 import { getSettings, updateSettings } from "../settings.js";
 import { channelTypes, getChannelType } from "../notify/channels.js";
 import { testEvent, toNotifyEvent } from "../notify/dispatcher.js";
@@ -132,18 +135,105 @@ export async function registerRoutes(app: FastifyInstance) {
 
   // ---------- sites ----------
   app.get("/api/sites", async () => {
+    // One grouped pass over products and events (instead of a sub-query per site) keeps this fast with hundreds of sites.
     const rows = db()
       .prepare(
         `SELECT s.*,
-          (SELECT COUNT(*) FROM products p WHERE p.site_id = s.id AND p.removed_at IS NULL) AS product_count,
-          (SELECT COUNT(*) FROM products p WHERE p.site_id = s.id AND p.removed_at IS NULL AND p.available = 1) AS in_stock_count,
-          (SELECT COUNT(*) FROM products p WHERE p.site_id = s.id AND p.removed_at IS NULL AND p.watched = 1) AS watched_count,
-          (SELECT COUNT(*) FROM change_events e WHERE e.site_id = s.id AND e.seen = 0) AS unseen_count,
-          (SELECT MAX(at) FROM change_events e WHERE e.site_id = s.id) AS last_change_at
-         FROM sites s ORDER BY s.name COLLATE NOCASE`,
+           COALESCE(pc.product_count, 0) AS product_count, COALESCE(pc.in_stock_count, 0) AS in_stock_count,
+           COALESCE(pc.watched_count, 0) AS watched_count,
+           COALESCE(ec.unseen_count, 0) AS unseen_count, ec.last_change_at
+         FROM sites s
+         LEFT JOIN (SELECT site_id, COUNT(*) product_count, SUM(available = 1) in_stock_count, SUM(watched = 1) watched_count
+                    FROM products WHERE removed_at IS NULL GROUP BY site_id) pc ON pc.site_id = s.id
+         LEFT JOIN (SELECT site_id, SUM(seen = 0) unseen_count, MAX(at) last_change_at
+                    FROM change_events GROUP BY site_id) ec ON ec.site_id = s.id
+         ORDER BY s.name COLLATE NOCASE`,
       )
       .all() as Row[];
     return rows.map((r) => ({ ...toSite(r), running: isRunning(r.id) }));
+  });
+
+  app.get("/api/tags", async () => {
+    const counts = new Map<string, number>();
+    for (const r of db().prepare("SELECT tags FROM sites WHERE tags != ''").all() as Row[]) {
+      for (const t of parseTags(r.tags)) counts.set(t, (counts.get(t) ?? 0) + 1);
+    }
+    return [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name));
+  });
+
+  /** Apply one action to many sites at once. */
+  app.post<{ Body: { ids: number[]; action: string; value?: any } }>("/api/sites/bulk-action", async (req) => {
+    const ids = (req.body?.ids ?? []).map(Number).filter(Number.isFinite);
+    if (!ids.length) throw bad("Select at least one site");
+    const d = db();
+    const each = (sql: string, ...extra: any[]) => {
+      const stmt = d.prepare(sql);
+      tx(d, () => ids.forEach((id) => stmt.run(...extra, id)));
+    };
+    switch (req.body.action) {
+      case "check":
+        scheduleSoon(ids); // the scheduler runs them politely (per-store limits)
+        break;
+      case "pause":
+        each("UPDATE sites SET enabled = 0 WHERE id = ?");
+        break;
+      case "resume":
+        each("UPDATE sites SET enabled = 1, error_count = 0 WHERE id = ?");
+        break;
+      case "interval": {
+        const m = Math.max(getSettings().minIntervalMinutes, Number(req.body.value) || 0);
+        if (!m) throw bad("Choose an interval");
+        each("UPDATE sites SET interval_minutes = ? WHERE id = ?", m);
+        break;
+      }
+      case "tag":
+      case "untag": {
+        const tag = String(req.body.value ?? "").trim().toLowerCase();
+        if (!tag || tag.includes(",")) throw bad("Tags can't be empty or contain commas");
+        const rows = d.prepare(`SELECT id, tags FROM sites WHERE id IN (${ids.map(() => "?").join(",")})`).all(...ids) as Row[];
+        const stmt = d.prepare("UPDATE sites SET tags = ? WHERE id = ?");
+        tx(d, () =>
+          rows.forEach((r) => {
+            const set = new Set(parseTags(r.tags));
+            if (req.body.action === "tag") set.add(tag);
+            else set.delete(tag);
+            stmt.run([...set].join(", "), r.id);
+          }),
+        );
+        break;
+      }
+      case "delete":
+        each("DELETE FROM sites WHERE id = ?");
+        break;
+      default:
+        throw bad("Unknown action");
+    }
+    return { ok: true, count: ids.length };
+  });
+
+  /** Add many sites from a list of URLs; detection runs in the background. */
+  app.post<{ Body: { urls: string[] | string; interval_minutes?: number; tags?: string } }>("/api/sites/bulk", async (req) => {
+    const raw = Array.isArray(req.body?.urls) ? req.body.urls : String(req.body?.urls ?? "").split(/[\s,]+/);
+    const urls: string[] = [];
+    // Only tokens that look like web addresses (scheme, or a dotted host) — stray words are ignored.
+    const looksLikeUrl = (s: string) => /^https?:\/\//i.test(s) || /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/|$)/i.test(s);
+    for (const u of raw.map((x) => String(x).trim()).filter(looksLikeUrl)) {
+      try {
+        const n = normaliseUrl(u);
+        if (!urls.includes(n)) urls.push(n);
+      } catch {
+        /* skipped below as invalid */
+      }
+    }
+    if (!urls.length) throw bad("Paste at least one web address");
+    if (urls.length > 500) throw bad("Up to 500 addresses at a time");
+    return { id: startBulkAdd(urls, Number(req.body?.interval_minutes) || getSettings().defaultIntervalMinutes, String(req.body?.tags ?? "")) };
+  });
+
+  app.get<{ Params: { id: string } }>("/api/sites/bulk/:id", async (req) => {
+    const job = bulkJobs.get(req.params.id);
+    if (!job) throw notFound("Import");
+    return job;
   });
 
   app.post<{ Body: { url: string } }>("/api/sites/detect", async (req) => {
@@ -184,8 +274,8 @@ export async function registerRoutes(app: FastifyInstance) {
     const interval = Math.max(s.minIntervalMinutes, Number(b.interval_minutes) || s.defaultIntervalMinutes);
     const name = String(b.name || new URL(url).hostname).trim();
     const r = db()
-      .prepare("INSERT INTO sites (name, url, adapter, config, interval_minutes, enabled, next_check_at) VALUES (?, ?, ?, ?, ?, 1, ?)")
-      .run(name, url, b.adapter, JSON.stringify(b.config ?? {}), interval, nowIso());
+      .prepare("INSERT INTO sites (name, url, adapter, config, interval_minutes, enabled, next_check_at, tags) VALUES (?, ?, ?, ?, ?, 1, ?, ?)")
+      .run(name, url, b.adapter, JSON.stringify(b.config ?? {}), interval, nowIso(), parseTags(b.tags).join(", "));
     const id = Number(r.lastInsertRowid);
     // "Only watch these" (from the visual picker): applied once the baseline check has recorded the products.
     const watchOnly: string[] | null = Array.isArray(b.watch_only) ? b.watch_only.map(String).slice(0, 5000) : null;
@@ -235,10 +325,11 @@ export async function registerRoutes(app: FastifyInstance) {
       interval: b.interval_minutes != null ? Math.max(s.minIntervalMinutes, Number(b.interval_minutes) || site.interval_minutes) : site.interval_minutes,
       enabled: b.enabled != null ? !!b.enabled : site.enabled,
       autoWatch: b.auto_watch_new != null ? !!b.auto_watch_new : site.auto_watch_new,
+      tags: b.tags != null ? (Array.isArray(b.tags) ? b.tags : String(b.tags).split(",")).map((t: string) => String(t).trim().toLowerCase()).filter(Boolean).join(", ") : site.tags.join(", "),
     };
     db()
-      .prepare("UPDATE sites SET name = ?, url = ?, adapter = ?, config = ?, interval_minutes = ?, enabled = ?, auto_watch_new = ? WHERE id = ?")
-      .run(next.name, next.url, next.adapter, JSON.stringify(next.config), next.interval, next.enabled ? 1 : 0, next.autoWatch ? 1 : 0, site.id);
+      .prepare("UPDATE sites SET name = ?, url = ?, adapter = ?, config = ?, interval_minutes = ?, enabled = ?, auto_watch_new = ?, tags = ? WHERE id = ?")
+      .run(next.name, next.url, next.adapter, JSON.stringify(next.config), next.interval, next.enabled ? 1 : 0, next.autoWatch ? 1 : 0, next.tags, site.id);
     return getSite(site.id);
   });
 
@@ -447,8 +538,9 @@ export async function registerRoutes(app: FastifyInstance) {
     const b = req.body ?? {};
     const cfg = b.config ? mergeSecrets(ch.type, b.config, parseJson(ch.config, {})) : parseJson(ch.config, {});
     db()
-      .prepare("UPDATE notification_channels SET name = ?, config = ?, enabled = ? WHERE id = ?")
-      .run(b.name ?? ch.name, JSON.stringify(cfg), b.enabled == null ? ch.enabled : b.enabled ? 1 : 0, id);
+      .prepare("UPDATE notification_channels SET name = ?, config = ?, enabled = ?, digest_minutes = ? WHERE id = ?")
+      .run(b.name ?? ch.name, JSON.stringify(cfg), b.enabled == null ? ch.enabled : b.enabled ? 1 : 0,
+        b.digest_minutes == null ? ch.digest_minutes : Math.max(0, Math.min(1440, Number(b.digest_minutes) || 0)), id);
     return redactChannel(db().prepare("SELECT * FROM notification_channels WHERE id = ?").get(id) as Row);
   });
 
@@ -474,13 +566,14 @@ export async function registerRoutes(app: FastifyInstance) {
     const b = req.body ?? {};
     const types = Array.isArray(b.event_types) ? b.event_types.filter((t: string) => (EVENT_TYPES as string[]).includes(t)) : null;
     const r = db()
-      .prepare("INSERT INTO notification_rules (channel_id, site_id, event_types, min_change_pct, keywords) VALUES (?, ?, ?, ?, ?)")
+      .prepare("INSERT INTO notification_rules (channel_id, site_id, event_types, min_change_pct, keywords, tag) VALUES (?, ?, ?, ?, ?, ?)")
       .run(
         Number(req.params.id),
         b.site_id ? Number(b.site_id) : null,
         types?.length ? JSON.stringify(types) : null,
         b.min_change_pct ? Number(b.min_change_pct) : null,
         b.keywords ? String(b.keywords) : null,
+        b.tag ? String(b.tag).trim().toLowerCase() : null,
       );
     reply.status(201);
     return { id: Number(r.lastInsertRowid) };
@@ -532,16 +625,17 @@ export async function registerRoutes(app: FastifyInstance) {
       version: VERSION,
       exportedAt: nowIso(),
       settings: getSettings(),
-      sites: (d.prepare("SELECT name, url, adapter, config, interval_minutes, enabled FROM sites").all() as Row[]).map((s) => ({
+      sites: (d.prepare("SELECT name, url, adapter, config, interval_minutes, enabled, tags, auto_watch_new FROM sites").all() as Row[]).map((s) => ({
         ...s,
         config: parseJson(s.config, {}),
         enabled: !!s.enabled,
+        auto_watch_new: !!s.auto_watch_new,
       })),
-      channels: (d.prepare("SELECT id, name, type, config, enabled FROM notification_channels").all() as Row[]).map((c) => ({
+      channels: (d.prepare("SELECT id, name, type, config, enabled, digest_minutes FROM notification_channels").all() as Row[]).map((c) => ({
         ...c,
         config: parseJson(c.config, {}),
         enabled: !!c.enabled,
-        rules: (d.prepare("SELECT site_id, event_types, min_change_pct, keywords FROM notification_rules WHERE channel_id = ?").all(c.id) as Row[]).map(
+        rules: (d.prepare("SELECT site_id, event_types, min_change_pct, keywords, tag FROM notification_rules WHERE channel_id = ?").all(c.id) as Row[]).map(
           (r) => ({ ...r, event_types: parseJson(r.event_types, null) }),
         ),
       })),
@@ -558,18 +652,22 @@ export async function registerRoutes(app: FastifyInstance) {
       if (data.settings) updateSettings(data.settings);
       for (const s of data.sites ?? []) {
         if (!adapters.some((a) => a.id === s.adapter)) continue;
-        d.prepare("INSERT INTO sites (name, url, adapter, config, interval_minutes, enabled, next_check_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
-          s.name, s.url, s.adapter, JSON.stringify(s.config ?? {}), Number(s.interval_minutes) || 60, s.enabled ? 1 : 0, nowIso());
+        // stagger first checks so a restored backup doesn't hit every store at once
+        d.prepare(
+          "INSERT INTO sites (name, url, adapter, config, interval_minutes, enabled, next_check_at, tags, auto_watch_new) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ).run(s.name, s.url, s.adapter, JSON.stringify(s.config ?? {}), Number(s.interval_minutes) || 60, s.enabled ? 1 : 0,
+          new Date(Date.now() + sites * 15_000).toISOString(), parseTags(s.tags).join(", "), s.auto_watch_new === false ? 0 : 1);
         sites++;
       }
       for (const c of data.channels ?? []) {
         if (!channelTypes.some((t) => t.id === c.type)) continue;
-        const r = d.prepare("INSERT INTO notification_channels (name, type, config, enabled) VALUES (?, ?, ?, ?)").run(
-          c.name, c.type, JSON.stringify(c.config ?? {}), c.enabled ? 1 : 0);
+        const r = d.prepare("INSERT INTO notification_channels (name, type, config, enabled, digest_minutes) VALUES (?, ?, ?, ?, ?)").run(
+          c.name, c.type, JSON.stringify(c.config ?? {}), c.enabled ? 1 : 0, Number(c.digest_minutes) || 0);
         for (const rule of c.rules ?? []) {
-          // site ids differ between installs; imported rules apply to all sites
-          d.prepare("INSERT INTO notification_rules (channel_id, site_id, event_types, min_change_pct, keywords) VALUES (?, NULL, ?, ?, ?)").run(
-            Number(r.lastInsertRowid), rule.event_types ? JSON.stringify(rule.event_types) : null, rule.min_change_pct ?? null, rule.keywords ?? null);
+          // site ids differ between installs; imported rules apply to all sites (tags still apply)
+          d.prepare("INSERT INTO notification_rules (channel_id, site_id, event_types, min_change_pct, keywords, tag) VALUES (?, NULL, ?, ?, ?, ?)").run(
+            Number(r.lastInsertRowid), rule.event_types ? JSON.stringify(rule.event_types) : null, rule.min_change_pct ?? null, rule.keywords ?? null,
+            rule.tag ?? null);
         }
         channels++;
       }

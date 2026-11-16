@@ -89,7 +89,19 @@ async function rawFetch(url: string, opts: FetchOpts): Promise<Response | null> 
       await sleep(1000 * (attempt + 1));
     }
   }
-  throw lastErr instanceof Error ? lastErr : new FetchError(String(lastErr));
+  throw readableError(lastErr, u.host);
+}
+
+/** Node's fetch says just "fetch failed"; surface the real reason (refused, DNS, timeout…). */
+function readableError(e: unknown, host: string): Error {
+  if (e instanceof FetchError) return e;
+  const err = e as any;
+  const code = err?.cause?.code ?? err?.code;
+  if (err?.name === "TimeoutError" || code === "UND_ERR_CONNECT_TIMEOUT") return new FetchError(`${host} didn't respond in time`);
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return new FetchError(`Couldn't find ${host}. Check the address.`);
+  if (code === "ECONNREFUSED") return new FetchError(`Couldn't connect to ${host} (connection refused)`);
+  if (code) return new FetchError(`Couldn't connect to ${host} (${code})`);
+  return e instanceof Error ? e : new FetchError(String(e));
 }
 
 export async function fetchText(url: string, opts: FetchOpts & { allow404: true }): Promise<string | null>;

@@ -72,6 +72,8 @@ export interface SiteRow {
   enabled: boolean;
   baseline_done: boolean;
   auto_watch_new: boolean;
+  tags: string[];
+  error_count?: number;
   last_checked_at: string | null;
   next_check_at: string | null;
   last_status: string | null;

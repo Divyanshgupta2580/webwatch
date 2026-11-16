@@ -14,6 +14,7 @@ export interface NotifyEvent {
   image: string | null;
   details: Record<string, any>;
   at: string;
+  siteTags?: string[];
 }
 
 export const EVENT_META: Record<EventType, { label: string; emoji: string; color: number; tag: string }> = {

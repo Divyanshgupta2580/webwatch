@@ -182,4 +182,26 @@ ALTER TABLE sites ADD COLUMN auto_watch_new INTEGER NOT NULL DEFAULT 1;
 CREATE INDEX idx_products_site_watch ON products(site_id, removed_at, watched);
 `,
   },
+  {
+    version: 5,
+    name: "many sites: tags, backoff, digests",
+    sql: `
+ALTER TABLE sites ADD COLUMN tags TEXT NOT NULL DEFAULT '';          -- comma-separated
+ALTER TABLE sites ADD COLUMN error_count INTEGER NOT NULL DEFAULT 0;  -- consecutive failed checks (for backoff)
+ALTER TABLE notification_rules ADD COLUMN tag TEXT;                  -- only sites with this tag
+ALTER TABLE notification_channels ADD COLUMN digest_minutes INTEGER NOT NULL DEFAULT 0;  -- 0 = send instantly
+
+CREATE TABLE notification_queue (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel_id  INTEGER NOT NULL REFERENCES notification_channels(id) ON DELETE CASCADE,
+  event_id    INTEGER NOT NULL REFERENCES change_events(id) ON DELETE CASCADE,
+  queued_at   TEXT NOT NULL
+);
+CREATE INDEX idx_queue_channel ON notification_queue(channel_id, queued_at);
+
+CREATE INDEX idx_events_product ON change_events(product_id);
+CREATE INDEX idx_events_seen ON change_events(seen, site_id);
+CREATE INDEX idx_sites_due ON sites(enabled, next_check_at);
+`,
+  },
 ];

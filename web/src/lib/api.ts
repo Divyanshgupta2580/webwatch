@@ -38,6 +38,8 @@ export interface Site {
   enabled: boolean;
   baseline_done: boolean;
   auto_watch_new: boolean;
+  tags: string[];
+  error_count?: number;
   last_checked_at: string | null;
   next_check_at: string | null;
   last_status: "ok" | "error" | null;
@@ -139,7 +141,8 @@ export interface Channel {
   enabled: boolean;
   last_sent_at: string | null;
   last_error: string | null;
-  rules: { id: number; site_id: number | null; event_types: EventType[] | null; min_change_pct: number | null; keywords: string | null }[];
+  digest_minutes: number;
+  rules: { id: number; site_id: number | null; event_types: EventType[] | null; min_change_pct: number | null; keywords: string | null; tag: string | null }[];
 }
 
 export interface Stats {

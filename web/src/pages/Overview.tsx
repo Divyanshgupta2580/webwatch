@@ -38,6 +38,15 @@ export function Overview() {
   }
 
   const busiest = Object.entries(s?.byType ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  // With many sites, show the ones that need attention: failing first, then unseen changes, then most recent.
+  const panelSites = [...sites.data]
+    .sort(
+      (a, b) =>
+        Number(b.enabled && b.last_status === "error") - Number(a.enabled && a.last_status === "error") ||
+        (b.unseen_count ?? 0) - (a.unseen_count ?? 0) ||
+        (b.last_change_at ?? "").localeCompare(a.last_change_at ?? ""),
+    )
+    .slice(0, 8);
 
   return (
     <>
@@ -88,7 +97,7 @@ export function Overview() {
               </Link>
             </div>
             <ul className="space-y-3">
-              {sites.data.map((site) => (
+              {panelSites.map((site) => (
                 <li key={site.id}>
                   <Link to={`/sites/${site.id}`} className="flex items-baseline justify-between gap-2 font-medium hover:underline">
                     <span className="truncate">{site.name}</span>
@@ -98,6 +107,11 @@ export function Overview() {
                 </li>
               ))}
             </ul>
+            {sites.data.length > panelSites.length && (
+              <Link to="/sites" className="mt-3 block text-sm font-medium text-muted hover:text-ink">
+                View all {sites.data.length} sites
+              </Link>
+            )}
           </section>
 
           {s && (

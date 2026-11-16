@@ -131,8 +131,8 @@ function Products({ siteId, counts }: { siteId: number; counts: SiteDetailT["cou
 function SiteSettings({ site }: { site: SiteDetailT }) {
   const qc = useQueryClient();
   const sys = useQuery({ queryKey: ["system"], queryFn: () => api.get<SystemInfo>("/api/system") });
-  const [form, setForm] = useState({ name: site.name, url: site.url, adapter: site.adapter, interval_minutes: site.interval_minutes, config: site.config });
-  useEffect(() => setForm({ name: site.name, url: site.url, adapter: site.adapter, interval_minutes: site.interval_minutes, config: site.config }), [site.id]);
+  const [form, setForm] = useState({ name: site.name, url: site.url, adapter: site.adapter, interval_minutes: site.interval_minutes, config: site.config, tags: site.tags.join(", ") });
+  useEffect(() => setForm({ name: site.name, url: site.url, adapter: site.adapter, interval_minutes: site.interval_minutes, config: site.config, tags: site.tags.join(", ") }), [site.id]);
   const save = useMutation({ mutationFn: () => api.patch(`/api/sites/${site.id}`, form), onSuccess: () => qc.invalidateQueries() });
   const adapterInfo = sys.data?.adapters.find((a) => a.id === form.adapter);
   const intervals = INTERVALS.some(([v]) => v === form.interval_minutes) ? INTERVALS : [...INTERVALS, [form.interval_minutes, interval(form.interval_minutes)] as const];
@@ -158,6 +158,11 @@ function SiteSettings({ site }: { site: SiteDetailT }) {
               </option>
             ))}
           </select>
+        </label>
+        <label className="block sm:col-span-2">
+          <span className="mb-1 block text-sm font-medium">Tags</span>
+          <input className="input" placeholder="sneakers, restocks" value={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.value })} />
+          <span className="mt-1 block text-xs text-muted">Comma-separated. Filter sites by tag, or send a tag's alerts to a specific place.</span>
         </label>
         <label className="block sm:col-span-2">
           <span className="mb-1 block text-sm font-medium">Address</span>

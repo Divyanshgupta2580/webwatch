@@ -4,12 +4,25 @@ A free, open-source, self-hosted monitor for online stores and web pages. Add th
 
 - **add new products** (with image and price)
 - **remove products** (confirmed over two checks, so a hiccup doesn't cause a false alarm)
-- **change prices**, and keeps a full **price history** chart for every product
-- **sell out or restock**, including individual sizes or colors
+- **change prices**: every size/colour is tracked separately, with a **price history** chart per option
+- **sell out or restock**, including individual sizes or colours
 - **change stock quantity**, on stores that publish it
 - **change any page's text**, with a before/after diff and optional screenshots
 
-Notifications can go to **desktop pop-ups, phone push (ntfy), Discord, email, Telegram, SMS** (carrier email gateway, free; or Twilio, paid) or any **webhook**. Rules let you narrow each destination by site, change type, minimum % price move, or keywords in the product title.
+**Choose what to watch.** After adding a store you pick which products to follow (all by default, with search and
+filters). Products you don't watch stay silent, but brand-new products always alert you.
+
+**Works on any shop.** Shopify, WooCommerce and stores with structured data are read automatically. For anything
+else, WebWatch opens the page in a hidden browser and you **click on a product** to show it where the products are,
+then pick all of them or just the ones you want.
+
+**Built for many sites.** Add hundreds of stores at once by pasting a list, organise them with tags, act on many
+at a time, and get alerts instantly or as hourly/daily digests. Checks are polite: never more than one request to a
+store at a time, with automatic back-off when a site keeps failing. (Tested with 300 sites and 60,000 products.)
+
+Notifications can go to **browser notifications** (even with the tab closed, on desktop and phone), **desktop
+pop-ups, phone push (ntfy), Discord, email, Telegram, SMS** (carrier email gateway, free; or Twilio, paid) or any
+**webhook**. Rules narrow each destination by site, tag, change type, minimum % price move, or title keywords.
 
 No AI and no paid services. Everything runs on your own machine, and your data stays there.
 
@@ -20,7 +33,7 @@ No AI and no paid services. Everything runs on your own machine, and your data s
 | **Shopify** | Any Shopify store (auto-detected) | Every product, variants, price, availability, sometimes quantity |
 | **WooCommerce** | WordPress + WooCommerce stores (auto-detected) | Products, price, stock status, low-stock counts |
 | **Structured data** | Most other stores (schema.org data embedded for Google) | Product pages found from a category page or the sitemap |
-| **Custom selectors** | Anything else | You point at the product card, title, price and stock elements |
+| **Click-to-pick** | Anything else | Click a product on the page; WebWatch finds the rest (needs the headless browser) |
 | **Page watch** | Any page | Text diff of the whole page or one element, plus screenshots |
 
 > Exact stock quantities only appear when a store publishes them. Many stores only say "in stock" or "sold out".
@@ -76,7 +89,8 @@ WebWatch follows `robots.txt` by default, spaces out requests to the same store,
 
 ```bash
 npm run dev          # API on :8000 + dashboard with hot reload on :5173
-npm test             # adapter, diff-engine and end-to-end tests
+npm test             # adapters, diff engine, notifications, picker (real browser) and end-to-end tests
+npm run loadtest     # 300 sites / 60k products through the real scheduler; checks per-store limits and API speed
 npm run check -w server -- https://some-store.com   # try a reader from the command line
 ```
 

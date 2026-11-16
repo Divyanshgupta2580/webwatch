@@ -8,13 +8,15 @@ interface Rule {
   event_types: string[] | null;
   min_change_pct: number | null;
   keywords: string[];
+  /** Only sites carrying this tag (lower-case). */
+  tag?: string | null;
 }
 
 export function loadEvents(ids: number[]): NotifyEvent[] {
   if (!ids.length) return [];
   const rows = getDb()
     .prepare(
-      `SELECT e.*, s.name AS site_name, p.currency, p.url AS product_url, p.image AS product_image
+      `SELECT e.*, s.name AS site_name, s.tags AS site_tags, p.currency, p.url AS product_url, p.image AS product_image
        FROM change_events e JOIN sites s ON s.id = e.site_id LEFT JOIN products p ON p.id = e.product_id
        WHERE e.id IN (${ids.map(() => "?").join(",")}) ORDER BY e.id`,
     )
@@ -38,11 +40,19 @@ export function toNotifyEvent(r: Row): NotifyEvent {
     image: r.product_image ?? details.image ?? null,
     details,
     at: r.at,
+    siteTags: parseTags(r.site_tags),
   };
 }
 
+export const parseTags = (s: unknown): string[] =>
+  String(s ?? "")
+    .split(",")
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+
 export function ruleMatches(rule: Rule, e: NotifyEvent): boolean {
   if (rule.site_id != null && rule.site_id !== e.siteId) return false;
+  if (rule.tag && !(e.siteTags ?? []).includes(rule.tag)) return false;
   if (rule.event_types?.length && !rule.event_types.includes(e.type)) return false;
   if (rule.min_change_pct != null && (e.type === "PRICE_DROP" || e.type === "PRICE_INCREASE")) {
     if (Math.abs(Number(e.details?.pct ?? 0)) < rule.min_change_pct) return false;
@@ -63,6 +73,7 @@ function loadRules(channelId: number): Rule[] {
       .split(",")
       .map((k) => k.trim().toLowerCase())
       .filter(Boolean),
+    tag: r.tag ? String(r.tag).trim().toLowerCase() : null,
   }));
 }
 
@@ -77,15 +88,57 @@ export async function dispatch(eventIds: number[]) {
       const rules = loadRules(ch.id);
       const matched = rules.length ? events.filter((e) => rules.some((r) => ruleMatches(r, e))) : events;
       if (!matched.length) return;
-      try {
-        await getChannelType(ch.type).send(parseJson(ch.config, {}), matched);
-        db.prepare("UPDATE notification_channels SET last_sent_at = ?, last_error = NULL WHERE id = ?").run(nowIso(), ch.id);
-      } catch (e: any) {
-        log.warn(`Notification via "${ch.name}" failed: ${e?.message ?? e}`);
-        db.prepare("UPDATE notification_channels SET last_error = ? WHERE id = ?").run(String(e?.message ?? e), ch.id);
+      if (Number(ch.digest_minutes) > 0) {
+        // Digest channel: queue now, send everything together later (see flushDigests).
+        const q = db.prepare("INSERT INTO notification_queue (channel_id, event_id, queued_at) VALUES (?, ?, ?)");
+        const at = nowIso();
+        for (const e of matched) q.run(ch.id, e.id, at);
+        return;
       }
+      await sendTo(ch, matched);
     }),
   );
+}
+
+async function sendTo(ch: Row, events: NotifyEvent[]): Promise<boolean> {
+  const db = getDb();
+  try {
+    await getChannelType(ch.type).send(parseJson(ch.config, {}), events);
+    db.prepare("UPDATE notification_channels SET last_sent_at = ?, last_error = NULL WHERE id = ?").run(nowIso(), ch.id);
+    return true;
+  } catch (e: any) {
+    log.warn(`Notification via "${ch.name}" failed: ${e?.message ?? e}`);
+    db.prepare("UPDATE notification_channels SET last_error = ? WHERE id = ?").run(String(e?.message ?? e), ch.id);
+    return false;
+  }
+}
+
+const lastFlushAttempt = new Map<number, number>();
+
+/**
+ * Send queued digests whose oldest change has waited `digest_minutes`.
+ * Failed sends stay queued and are retried at most every 5 minutes.
+ */
+export async function flushDigests(now = Date.now()) {
+  const db = getDb();
+  const due = db
+    .prepare(
+      `SELECT c.*, MIN(q.queued_at) AS oldest FROM notification_channels c JOIN notification_queue q ON q.channel_id = c.id
+       WHERE c.enabled = 1 AND c.digest_minutes > 0 GROUP BY c.id`,
+    )
+    .all() as Row[];
+  for (const ch of due) {
+    if (new Date(ch.oldest).getTime() + ch.digest_minutes * 60_000 > now) continue;
+    if (now - (lastFlushAttempt.get(ch.id) ?? 0) < 5 * 60_000) continue;
+    lastFlushAttempt.set(ch.id, now);
+    const rows = db.prepare("SELECT id, event_id FROM notification_queue WHERE channel_id = ? ORDER BY event_id").all(ch.id) as Row[];
+    const events = loadEvents(rows.map((r) => r.event_id));
+    const ok = events.length ? await sendTo(ch, events) : true;
+    if (ok) {
+      db.prepare(`DELETE FROM notification_queue WHERE id IN (${rows.map(() => "?").join(",")})`).run(...rows.map((r) => r.id));
+      lastFlushAttempt.delete(ch.id);
+    }
+  }
 }
 
 /** Sample event for the "Send test" button. */

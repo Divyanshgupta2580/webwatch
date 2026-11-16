@@ -9,15 +9,24 @@ import { EVENT_LABEL, timeAgo } from "../lib/format";
 import { BrowserPushCard } from "../components/BrowserPushCard";
 
 const TYPES = Object.keys(EVENT_LABEL) as EventType[];
+const DIGESTS: [number, string][] = [
+  [0, "instantly"],
+  [15, "at most every 15 minutes"],
+  [60, "as an hourly digest"],
+  [360, "every 6 hours"],
+  [1440, "as a daily digest"],
+];
 
 function RuleEditor({ channel, sites, onDone }: { channel: Channel; sites: Site[]; onDone: () => void }) {
   const qc = useQueryClient();
-  const [rule, setRule] = useState<{ site_id: string; event_types: EventType[]; min_change_pct: string; keywords: string }>({
+  const [rule, setRule] = useState<{ site_id: string; event_types: EventType[]; min_change_pct: string; keywords: string; tag: string }>({
     site_id: "",
     event_types: [],
     min_change_pct: "",
     keywords: "",
+    tag: "",
   });
+  const tags = [...new Set(sites.flatMap((s) => s.tags))].sort();
   const add = useMutation({
     mutationFn: () => api.post(`/api/channels/${channel.id}/rules`, rule),
     onSuccess: () => {
@@ -44,7 +53,20 @@ function RuleEditor({ channel, sites, onDone }: { channel: Channel; sites: Site[
         })}
       </div>
       <p className="text-xs text-muted">No types selected means every type.</p>
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {tags.length > 0 && (
+          <label className="block text-sm">
+            <span className="mb-1 block font-medium">Sites tagged</span>
+            <select className="input" value={rule.tag} onChange={(e) => setRule({ ...rule, tag: e.target.value })}>
+              <option value="">Any tag</option>
+              {tags.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label className="block text-sm">
           <span className="mb-1 block font-medium">Site</span>
           <select className="input" value={rule.site_id} onChange={(e) => setRule({ ...rule, site_id: e.target.value })}>
@@ -115,6 +137,22 @@ function ChannelCard({ ch, sys, sites }: { ch: Channel; sys: SystemInfo; sites: 
           </button>
         </div>
       </div>
+      <label className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+        <span className="font-medium">Send</span>
+        <select
+          className="input w-auto"
+          value={ch.digest_minutes}
+          onChange={(e) => patch.mutate({ digest_minutes: Number(e.target.value) } as Partial<Channel>)}
+          aria-label={`How often ${ch.name} sends`}
+        >
+          {DIGESTS.map(([v, l]) => (
+            <option key={v} value={v}>
+              {l}
+            </option>
+          ))}
+        </select>
+        {ch.digest_minutes > 0 && <span className="text-muted">Changes are collected and sent together.</span>}
+      </label>
       {ch.last_error && <p className="mt-3 rounded-lg bg-rise/10 px-3 py-2 text-sm text-rise">Last attempt failed: {ch.last_error}</p>}
       <ErrorNote error={test.error} />
       {editing && type && (
@@ -133,6 +171,7 @@ function ChannelCard({ ch, sys, sites }: { ch: Channel; sys: SystemInfo; sites: 
               <li key={r.id} className="flex items-start justify-between gap-2">
                 <span>
                   {r.event_types?.length ? r.event_types.map((t) => EVENT_LABEL[t]).join(", ") : "Every change"} on {siteName(r.site_id)}
+                  {r.tag ? ` tagged "${r.tag}"` : ""}
                   {r.min_change_pct ? `, price moves of ${r.min_change_pct}% or more` : ""}
                   {r.keywords ? `, titles containing "${r.keywords}"` : ""}
                 </span>

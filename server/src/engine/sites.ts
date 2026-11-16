@@ -8,6 +8,7 @@ export function toSite(r: Row): SiteRow {
     enabled: !!r.enabled,
     baseline_done: !!r.baseline_done,
     auto_watch_new: r.auto_watch_new == null ? true : !!r.auto_watch_new,
+    tags: String(r.tags ?? "").split(",").map((x) => x.trim()).filter(Boolean),
   };
 }
 
