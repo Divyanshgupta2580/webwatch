@@ -29,6 +29,8 @@ export interface ScanHints {
   quick?: boolean;
   /** Called with each batch of products as soon as it is read, so the first check can show them early. */
   onProducts?: (batch: ProductSnapshot[]) => void;
+  /** Product-level data is enough: skip per-size/colour requests. */
+  skipVariants?: boolean;
 }
 
 /** A store category (WooCommerce product category, Shopify collection). */
