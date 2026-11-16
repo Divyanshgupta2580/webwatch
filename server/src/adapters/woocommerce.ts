@@ -103,12 +103,23 @@ export function mapWooProduct(p: any): ProductSnapshot {
   };
 }
 
-function toVariant(v: any, data: any): Variant {
+/** Size/flavour label, e.g. "Mint / Large". Some stores send `variation` as text ("Flavor: Mint, Size: Large"). */
+function variantLabel(v: any, data: any): string {
+  const list = Array.isArray(v?.attributes) ? v.attributes : Array.isArray(data?.variation) ? data.variation : null;
+  if (list) return list.map((a: any) => a?.value ?? a?.option).filter(Boolean).join(" / ");
+  if (typeof data?.variation === "string") {
+    return data.variation
+      .split(",")
+      .map((part: string) => cleanText(part.includes(":") ? part.slice(part.indexOf(":") + 1) : part))
+      .filter(Boolean)
+      .join(" / ");
+  }
+  return "";
+}
+
+export function toVariant(v: any, data: any): Variant {
   const s = mapWooProduct(data);
-  const attrs = (v.attributes ?? data.variation ?? [])
-    .map((a: any) => a?.value ?? a?.option)
-    .filter(Boolean)
-    .join(" / ");
+  const attrs = variantLabel(v, data);
   return {
     id: String(v.id),
     title: attrs || s.title,

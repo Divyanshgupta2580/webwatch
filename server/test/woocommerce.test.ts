@@ -10,7 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { openDb, setDb } from "../src/db/index.js";
 import { updateSettings } from "../src/settings.js";
 import { buildApp } from "../src/app.js";
-import { wooAdapter } from "../src/adapters/woocommerce.js";
+import { toVariant, wooAdapter } from "../src/adapters/woocommerce.js";
 import { liveContext } from "../src/adapters/index.js";
 
 process.env.WEBWATCH_QUIET = "1";
@@ -138,5 +138,20 @@ describe("woocommerce store with many variable products", () => {
     expect(variable.every((p) => p.variants!.length === 6)).toBe(true);
     // Only the 20 products of the failed batch fall back to single requests (20 × 6), not all 40.
     expect(singleVariationRequests()).toBe(120);
+  });
+});
+
+describe("woocommerce variant labels", () => {
+  const data = { id: 5, name: "Choc Bar", prices: price(1500), is_in_stock: true, sku: "CB-M" };
+  it("uses the attribute list when present", () => {
+    expect(toVariant({ id: 5, attributes: [{ name: "Flavor", value: "Mint" }, { name: "Size", value: "Large" }] }, data).title).toBe("Mint / Large");
+  });
+  it("reads a text `variation` instead of crashing when attributes are missing", () => {
+    const v = toVariant({ id: 5 }, { ...data, variation: "Flavor: Mint, Size: Large" });
+    expect(v.title).toBe("Mint / Large");
+    expect(v.price).toBe(15);
+  });
+  it("falls back to the product name when there is no label at all", () => {
+    expect(toVariant({ id: 5 }, data).title).toBe("Choc Bar");
   });
 });
