@@ -1,8 +1,81 @@
-import type { Adapter, AdapterContext } from "./types.js";
+import { scopeOf, type Adapter, type AdapterContext, type StoreCategory } from "./types.js";
 import type { ProductSnapshot, Variant } from "../types.js";
 import { cleanText, numberOrNull } from "./util.js";
 
 const PATHS = ["/wp-json/wc/store/v1/products", "/wp-json/wc/store/products"];
+
+/** Category archive bases: WooCommerce's default plus common translations. */
+const CATEGORY_BASES = ["product-category", "categorie-produit", "produkt-kategorie", "categoria-producto", "categoria-prodotto", "categoria-produto", "productcategorie", "kategoria-produktu", "tuotekategoria", "produktkategori"];
+
+/**
+ * Category slugs a WooCommerce URL points at: /product-category/parent/child/ → ["child"],
+ * ?product_cat=a,b → ["a", "b"]. Empty for the shop, homepage or a product.
+ */
+export function wooCategoryFromUrl(url: string): string[] {
+  const u = new URL(url);
+  const q = u.searchParams.get("product_cat");
+  if (q) return q.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const parts = u.pathname.split("/").filter(Boolean).map((p) => decodeURIComponent(p).toLowerCase());
+  const i = parts.findIndex((p) => CATEGORY_BASES.includes(p));
+  if (i < 0) return [];
+  let rest = parts.slice(i + 1);
+  const pg = rest.indexOf("page"); // pagination: /product-category/x/page/2/
+  if (pg >= 0) rest = rest.slice(0, pg);
+  return rest.length ? [rest[rest.length - 1]] : [];
+}
+
+const decodeEntities = (s: string) =>
+  s
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+
+const trimPath = (p: string) => p.replace(/\/page\/\d+\/?$/i, "").replace(/\/+$/, "").toLowerCase();
+
+async function loadCategories(ctx: AdapterContext, origin: string): Promise<StoreCategory[]> {
+  let data: any[] | null = null;
+  for (const p of PATHS) {
+    try {
+      data = await ctx.getJson(`${origin}${p}/categories`); // returns every category in one response
+      if (Array.isArray(data)) break;
+    } catch {
+      /* try the older path */
+    }
+  }
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((c) => c?.id != null)
+    .map((c) => ({
+      id: String(c.id),
+      slug: String(c.slug ?? c.id),
+      name: cleanText(decodeEntities(String(c.name ?? c.slug ?? c.id))),
+      count: numberOrNull(c.count),
+      parent: c.parent ? String(c.parent) : null,
+      url: typeof c.permalink === "string" ? c.permalink : undefined,
+    }));
+}
+
+/** Match a URL to categories: by permalink first (custom category bases), then by slug. */
+function categoriesForUrl(url: string, all: StoreCategory[]): StoreCategory[] {
+  const path = trimPath(new URL(url).pathname);
+  if (path) {
+    const byLink = all.find((c) => {
+      try {
+        return c.url && trimPath(new URL(c.url).pathname) === path;
+      } catch {
+        return false;
+      }
+    });
+    if (byLink) return [byLink];
+  }
+  return wooCategoryFromUrl(url)
+    .map((slug) => all.find((c) => c.slug.toLowerCase() === slug))
+    .filter((c): c is StoreCategory => !!c);
+}
 
 function minorToMajor(v: unknown, minorUnit: number): number | null {
   const n = numberOrNull(v);
@@ -56,10 +129,9 @@ async function fetchVariations(ctx: AdapterContext, base: string, variations: an
 export const wooAdapter: Adapter = {
   id: "woocommerce",
   name: "WooCommerce store",
-  description: "Reads the public WooCommerce Store API. Paste the store's homepage.",
+  description: "Reads the public WooCommerce Store API. Paste the store's homepage or a category page.",
   configFields: [
     { key: "maxPages", label: "Max pages (100 products each)", type: "number", placeholder: "50" },
-    { key: "category", label: "Category ID (optional)", type: "text", placeholder: "" },
     { key: "maxVariableProducts", label: "Max products with variants per check", type: "number", placeholder: "40", help: "Each size/colour needs its own request, so this keeps checks polite." },
   ],
   async detect(url, ctx) {
@@ -80,9 +152,21 @@ export const wooAdapter: Adapter = {
     let path = PATHS[0];
     const products: ProductSnapshot[] = [];
     const raw = new Map<string, any>();
+    // Which categories: the saved choice ([] = whole store), the older "category" setting, or the one the URL points at.
+    const scopeWarnings: string[] = [];
+    let categoryIds: string[] = [];
+    const scope = scopeOf(config);
+    if (scope) categoryIds = scope.map((c) => c.id);
+    else if (config.category) categoryIds = [String(config.category)];
+    else if (wooCategoryFromUrl(url).length) {
+      const found = categoriesForUrl(url, await loadCategories(ctx, origin));
+      if (found.length) categoryIds = found.map((c) => c.id);
+      else scopeWarnings.push("Couldn't find the category from the address, so the whole store is shown.");
+    }
+    const catQuery = categoryIds.length ? `&category=${encodeURIComponent(categoryIds.join(","))}&category_operator=in` : "";
     let complete = false;
     for (let page = 1; page <= maxPages; page++) {
-      const q = `per_page=100&page=${page}${config.category ? `&category=${encodeURIComponent(config.category)}` : ""}`;
+      const q = `per_page=100&page=${page}${catQuery}`;
       let data: any[] | null;
       try {
         data = await ctx.getJson(`${origin}${path}?${q}`);
@@ -93,10 +177,12 @@ export const wooAdapter: Adapter = {
         } else throw e;
       }
       const list = Array.isArray(data) ? data : [];
-      const batch = list.map((p) => {
+      const batch: ProductSnapshot[] = [];
+      for (const p of list) {
+        if (raw.has(String(p.id))) continue; // listed under several chosen categories
         raw.set(String(p.id), p);
-        return mapWooProduct(p);
-      });
+        batch.push(mapWooProduct(p));
+      }
       products.push(...batch);
       // Shown right away; size/colour details are filled in when the scan finishes.
       if (batch.length) hints?.onProducts?.(batch);
@@ -107,7 +193,7 @@ export const wooAdapter: Adapter = {
     }
 
     // Variable products only list variation IDs; fetch each variation's price/stock for watched products.
-    const warnings: string[] = [];
+    const warnings: string[] = [...scopeWarnings];
     if (hints?.quick) return { products, complete, warnings };
     const maxVariable = Number(config.maxVariableProducts) || 40;
     let fetched = 0;
@@ -127,5 +213,21 @@ export const wooAdapter: Adapter = {
       }
     }
     return { products, complete, warnings };
+  },
+  async categories(url, ctx) {
+    const all = await loadCategories(ctx, new URL(url).origin);
+    return { categories: all, fromUrl: categoriesForUrl(url, all) };
+  },
+  async countAll(url, ctx) {
+    const origin = new URL(url).origin;
+    let count = 0;
+    for (let page = 1; page <= 50; page++) {
+      // _fields keeps each page tiny: only the ids are needed to count.
+      const data = await ctx.getJson(`${origin}${PATHS[0]}?per_page=100&page=${page}&_fields=id`);
+      const list = Array.isArray(data) ? data : [];
+      count += list.length;
+      if (list.length < 100) return { count, complete: true };
+    }
+    return { count, complete: false };
   },
 };

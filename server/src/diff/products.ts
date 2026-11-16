@@ -24,6 +24,8 @@ export interface KnownProduct {
   missingCount: number;
   /** Unwatched products only report NEW (and RELISTED); everything else is recorded silently. */
   watched?: boolean;
+  /** Set aside (removedAt also set) because the user's category choice no longer covers it. */
+  outOfScope?: boolean;
 }
 
 /** One affected variant inside a grouped event. */
@@ -54,6 +56,8 @@ export interface DiffResult {
   variantMissing: Map<string, Map<string, number>>;
   /** product externalId -> variant externalIds now removed */
   variantRemoved: Map<string, string[]>;
+  /** externalIds no longer covered after the user changed the tracked categories */
+  outOfScope: string[];
 }
 
 /** A product (or variant) must be missing from this many consecutive complete scans before it counts as removed. */
@@ -191,24 +195,34 @@ function diffSingle(k: KnownProduct, p: ProductSnapshot, events: DetectedEvent[]
   }
 }
 
-export function diffProducts(known: KnownProduct[], scanned: ProductSnapshot[], opts: { complete: boolean; baseline: boolean }): DiffResult {
-  const res: DiffResult = { events: [], removed: [], missing: new Map(), variantMissing: new Map(), variantRemoved: new Map() };
+export function diffProducts(
+  known: KnownProduct[],
+  scanned: ProductSnapshot[],
+  opts: { complete: boolean; baseline: boolean; scopeChanged?: boolean },
+): DiffResult {
+  const res: DiffResult = { events: [], removed: [], missing: new Map(), variantMissing: new Map(), variantRemoved: new Map(), outOfScope: [] };
   const byId = new Map(known.map((k) => [k.externalId, k]));
   const seen = new Set<string>();
+  const newEvent = (p: ProductSnapshot): DetectedEvent => ({
+    externalId: p.externalId,
+    type: "NEW",
+    title: p.title,
+    newValue: fmt(p.price),
+    details: { available: p.available, quantity: p.quantity, image: p.image, url: p.url, variantCount: p.variants?.length ?? 1 },
+  });
 
   for (const p of scanned) {
     seen.add(p.externalId);
     const k = byId.get(p.externalId);
+    // The user just changed which categories to track: products it brings in are a silent baseline.
     if (!k) {
-      if (!opts.baseline) {
-        res.events.push({
-          externalId: p.externalId,
-          type: "NEW",
-          title: p.title,
-          newValue: fmt(p.price),
-          details: { available: p.available, quantity: p.quantity, image: p.image, url: p.url, variantCount: p.variants?.length ?? 1 },
-        });
-      }
+      if (!opts.baseline && !opts.scopeChanged) res.events.push(newEvent(p));
+      continue;
+    }
+    if (k.removedAt && (k.outOfScope || opts.scopeChanged)) {
+      // Back inside the tracked categories. Its old prices are stale, so compare nothing. If the store moved it
+      // into the category (not the user widening the choice) it is new to the user.
+      if (k.outOfScope && !opts.scopeChanged && !opts.baseline) res.events.push(newEvent(p));
       continue;
     }
     if (k.removedAt) {
@@ -229,6 +243,10 @@ export function diffProducts(known: KnownProduct[], scanned: ProductSnapshot[], 
   if (opts.complete) {
     for (const k of known) {
       if (seen.has(k.externalId) || k.removedAt) continue;
+      if (opts.scopeChanged) {
+        res.outOfScope.push(k.externalId); // left the chosen categories: not a removal, no alert
+        continue;
+      }
       const count = k.missingCount + 1;
       if (count >= REMOVAL_CONFIRMATIONS) {
         res.removed.push(k.externalId);

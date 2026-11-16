@@ -171,6 +171,24 @@ export interface ScanPreview {
   warnings: string[];
 }
 
+/** A store category (WooCommerce category / Shopify collection). */
+export interface StoreCategory {
+  id: string;
+  slug: string;
+  name: string;
+  count?: number | null;
+  parent?: string | null;
+  url?: string;
+}
+/** What a site saves in `config.categories` ([] = whole store). */
+export type CategoryRef = Pick<StoreCategory, "id" | "slug" | "name">;
+
+export interface StoreCategories {
+  supported: boolean;
+  categories: StoreCategory[];
+  fromUrl: StoreCategory[];
+}
+
 export type Settings = Record<string, any>;
 
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {

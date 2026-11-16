@@ -5,6 +5,7 @@ import fastifyStatic from "@fastify/static";
 import { config, paths } from "./config.js";
 import { registerRoutes } from "./api/routes.js";
 import { registerPickerRoutes } from "./api/picker.js";
+import { registerCategoryRoutes } from "./api/categories.js";
 
 export async function buildApp() {
   const app = Fastify({ logger: { level: "warn" }, bodyLimit: 5 * 1024 * 1024 });
@@ -22,6 +23,7 @@ export async function buildApp() {
 
   await registerRoutes(app);
   await registerPickerRoutes(app);
+  await registerCategoryRoutes(app);
 
   fs.mkdirSync(paths.snapshots, { recursive: true });
   await app.register(fastifyStatic, { root: paths.snapshots, prefix: "/snapshots/", decorateReply: false });

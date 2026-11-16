@@ -3,7 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { getDb, nowIso, parseJson, Row, tx } from "../db/index.js";
 import { getAdapter, liveContext, AdapterContext } from "../adapters/index.js";
-import type { ScanHints } from "../adapters/types.js";
+import { scopeOf, type ScanHints } from "../adapters/types.js";
 import { diffProducts, KnownProduct, KnownVariant, DetectedEvent } from "../diff/products.js";
 import { textDiff } from "../diff/text.js";
 import { paths } from "../config.js";
@@ -75,7 +75,27 @@ function insertEvent(siteId: number, productId: number | null, e: DetectedEvent,
 }
 
 /** Persist a product scan and return the new event ids. */
-export function applyProductScan(site: SiteRow, scan: ScanResult, at = nowIso()): { eventIds: number[]; newProductIds: Map<number, ProductSnapshot> } {
+/**
+ * What a check covers: the address plus the chosen categories. When this changes between checks the user changed
+ * the tracked categories, and that check must not report products entering or leaving as new / removed.
+ */
+export function scopeSignature(site: Pick<SiteRow, "adapter" | "url" | "config">): string {
+  const scope = scopeOf(site.config);
+  let where = site.url;
+  try {
+    if (scope) where = new URL(site.url).origin; // explicit categories: the page the user pasted no longer matters
+  } catch {
+    /* keep the raw url */
+  }
+  return JSON.stringify({ adapter: site.adapter, where, categories: scope ? scope.map((c) => c.id).sort() : null, category: site.config?.category ?? null });
+}
+
+export function applyProductScan(
+  site: SiteRow,
+  scan: ScanResult,
+  at = nowIso(),
+  opts: { scopeChanged?: boolean } = {},
+): { eventIds: number[]; newProductIds: Map<number, ProductSnapshot> } {
   const db = getDb();
   return tx(db, () => {
     const knownRows = db.prepare("SELECT * FROM products WHERE site_id = ?").all(site.id) as Row[];
@@ -108,9 +128,10 @@ export function applyProductScan(site: SiteRow, scan: ScanResult, at = nowIso())
       removedAt: r.removed_at,
       missingCount: r.missing_count,
       watched: r.watched == null ? true : !!r.watched,
+      outOfScope: !!r.out_of_scope_at,
     }));
     const idByExt = new Map(known.map((k) => [k.externalId, k]));
-    const diff = diffProducts(known, scan.products, { complete: scan.complete, baseline: !site.baseline_done });
+    const diff = diffProducts(known, scan.products, { complete: scan.complete, baseline: !site.baseline_done, scopeChanged: opts.scopeChanged });
 
     const insertProduct = db.prepare(
       `INSERT INTO products (site_id, external_id, title, url, image, currency, price, compare_at_price, available, quantity, variants,
@@ -119,7 +140,7 @@ export function applyProductScan(site: SiteRow, scan: ScanResult, at = nowIso())
     );
     const updateProduct = db.prepare(
       `UPDATE products SET title = ?, url = ?, image = ?, currency = ?, price = ?, compare_at_price = ?, available = ?, quantity = ?,
-         variants = ?, last_seen_at = ?, removed_at = NULL, missing_count = 0, product_type = ?, tags = ? WHERE id = ?`,
+         variants = ?, last_seen_at = ?, removed_at = NULL, out_of_scope_at = NULL, missing_count = 0, product_type = ?, tags = ? WHERE id = ?`,
     );
     const insertState = db.prepare("INSERT INTO product_states (product_id, at, price, available, quantity) VALUES (?, ?, ?, ?, ?)");
 
@@ -150,6 +171,9 @@ export function applyProductScan(site: SiteRow, scan: ScanResult, at = nowIso())
     for (const [ext, count] of diff.missing) markMissing.run(count, idByExt.get(ext)!.id);
     const markRemoved = db.prepare("UPDATE products SET removed_at = ?, missing_count = missing_count + 1 WHERE id = ?");
     for (const ext of diff.removed) markRemoved.run(at, idByExt.get(ext)!.id);
+    // Outside the newly chosen categories: set aside quietly (hidden from active and removed lists, history kept).
+    const markOutOfScope = db.prepare("UPDATE products SET removed_at = ?, out_of_scope_at = ?, missing_count = 0 WHERE id = ?");
+    for (const ext of diff.outOfScope) markOutOfScope.run(at, at, idByExt.get(ext)!.id);
 
     // ---- variants: upsert, history, missing/removed ----
     const insertVariant = db.prepare(
@@ -263,9 +287,11 @@ export async function runCheck(siteId: number, ctx: AdapterContext = liveContext
   const runId = Number(run.lastInsertRowid);
   try {
     const adapter = getAdapter(site.adapter);
+    const scope = scopeSignature(site);
+    const scopeChanged = !!site.baseline_done && site.scanned_scope != null && site.scanned_scope !== scope;
     const hints = scanHints(siteId);
     if (!site.baseline_done) {
-      // First check: save products as they're read, so the user can start choosing while big stores load.
+      // First check: save products as they are read, so the user can start choosing while big stores load.
       hints.onProducts = (batch) => {
         try {
           const res = applyProductScan(getSite(siteId) ?? site, { products: batch, complete: false });
@@ -284,15 +310,15 @@ export async function runCheck(siteId: number, ctx: AdapterContext = liveContext
       if (scan.products.length === 0 && active > 0) {
         throw new Error("No products found this time — the store may be blocking requests or its layout changed. Nothing was marked removed.");
       }
-      const res = applyProductScan(site, scan);
+      const res = applyProductScan(site, scan, nowIso(), { scopeChanged });
       if (!site.baseline_done) replayBaselineActions(siteId, [...res.newProductIds.keys()]);
       eventIds = res.eventIds;
       await screenshotNewProducts(site, res.newProductIds, eventIds);
     }
     const finished = nowIso();
     db.prepare(
-      "UPDATE sites SET last_checked_at = ?, next_check_at = ?, last_status = 'ok', last_error = ?, baseline_done = 1, error_count = 0 WHERE id = ?",
-    ).run(finished, nextCheckAt(site.interval_minutes), scan.warnings?.length ? scan.warnings.join(" ") : null, siteId);
+      "UPDATE sites SET last_checked_at = ?, next_check_at = ?, last_status = 'ok', last_error = ?, baseline_done = 1, error_count = 0, scanned_scope = ? WHERE id = ?",
+    ).run(finished, nextCheckAt(site.interval_minutes), scan.warnings?.length ? scan.warnings.join(" ") : null, scope, siteId);
     db.prepare("UPDATE check_runs SET finished_at = ?, status = 'ok', item_count = ?, change_count = ? WHERE id = ?").run(
       finished, scan.page ? 1 : scan.products.length, eventIds.length, runId);
     if (eventIds.length && opts.notify !== false) await dispatch(eventIds);

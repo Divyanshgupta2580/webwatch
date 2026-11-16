@@ -76,6 +76,8 @@ export interface SiteRow {
   auto_watch_new: boolean;
   tags: string[];
   error_count?: number;
+  /** scopeSignature() of the last successful check. */
+  scanned_scope?: string | null;
   last_checked_at: string | null;
   next_check_at: string | null;
   last_status: string | null;
