@@ -12,6 +12,7 @@ import { ProductDetail } from "./pages/ProductDetail";
 import { ChangeDetail, Changes } from "./pages/Changes";
 import { Notifications } from "./pages/Notifications";
 import { Settings } from "./pages/Settings";
+import { registerServiceWorker } from "./lib/push";
 
 // Apply the saved theme before first paint to avoid a flash.
 try {
@@ -21,6 +22,9 @@ try {
 } catch {
   /* storage unavailable */
 }
+
+// The service worker handles browser push notifications and their clicks.
+void registerServiceWorker();
 
 const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 5_000, retry: 1, refetchOnWindowFocus: true } } });
 

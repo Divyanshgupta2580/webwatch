@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import { showDesktopNotification } from "./desktop.js";
+import { sendPush } from "./push.js";
 import { getSettings } from "../settings.js";
 import { dashboardLink, EVENT_META, eventDetail, eventLine, money, NotifyEvent, summaryTitle } from "./format.js";
 
@@ -246,6 +247,26 @@ const desktop: ChannelType = {
   },
 };
 
+const browser: ChannelType = {
+  id: "browser",
+  name: "Browser notifications",
+  description:
+    "Notifications in Chrome, Edge or Firefox (and Safari on iPhone after \"Add to Home Screen\"), even when the WebWatch tab is closed. Turn it on for each device from this page.",
+  free: true,
+  fields: [],
+  async send(_c, events) {
+    const one = events.length === 1 ? events[0] : undefined;
+    const path = one ? (one.productId ? `/products/${one.productId}` : `/sites/${one.siteId}`) : "/changes";
+    await sendPush({
+      title: summaryTitle(events),
+      body: one ? [one.title, eventDetail(one)].filter(Boolean).join("\n") : events.slice(0, 5).map(eventLine).join("\n"),
+      url: path,
+      image: one?.image ?? null,
+      tag: one ? `ww-${one.id}` : `ww-batch-${events[0]?.id ?? 0}`,
+    });
+  },
+};
+
 const webhook: ChannelType = {
   id: "webhook",
   name: "Generic webhook (JSON)",
@@ -261,7 +282,7 @@ const webhook: ChannelType = {
   },
 };
 
-export const channelTypes: ChannelType[] = [desktop, ntfy, discord, email, telegram, smsEmail, twilio, webhook];
+export const channelTypes: ChannelType[] = [browser, desktop, ntfy, discord, email, telegram, smsEmail, twilio, webhook];
 
 export function getChannelType(id: string): ChannelType {
   const t = channelTypes.find((x) => x.id === id);

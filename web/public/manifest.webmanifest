@@ -1,0 +1,13 @@
+{
+  "name": "WebWatch",
+  "short_name": "WebWatch",
+  "description": "Watches online stores for new products, price changes and restocks.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#eef1f5",
+  "theme_color": "#1a2233",
+  "icons": [
+    { "src": "/icon-256.png", "sizes": "256x256", "type": "image/png", "purpose": "any" },
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

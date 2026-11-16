@@ -123,4 +123,19 @@ CREATE TABLE settings (
 );
 `,
   },
+  {
+    version: 2,
+    name: "browser push subscriptions",
+    sql: `
+CREATE TABLE push_subscriptions (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  endpoint    TEXT NOT NULL UNIQUE,
+  keys        TEXT NOT NULL,          -- JSON {p256dh, auth}
+  label       TEXT,
+  user_agent  TEXT,
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  last_ok_at  TEXT
+);
+`,
+  },
 ];

@@ -6,6 +6,7 @@ import { PageHeader } from "../components/Layout";
 import { ConfigForm } from "../components/ConfigForm";
 import { ErrorNote, Loading, Toggle } from "../components/bits";
 import { EVENT_LABEL, timeAgo } from "../lib/format";
+import { BrowserPushCard } from "../components/BrowserPushCard";
 
 const TYPES = Object.keys(EVENT_LABEL) as EventType[];
 
@@ -180,6 +181,7 @@ export function Notifications() {
   return (
     <>
       <PageHeader title="Notifications" sub="Choose where WebWatch tells you about changes. Changes from one check are grouped into a single message." />
+      <BrowserPushCard />
       {!!channels.data?.length && (
         <ul className="mb-10 space-y-4">
           {channels.data.map((ch) => (
@@ -191,7 +193,7 @@ export function Notifications() {
       <h2 className="mb-3 text-xl font-bold">{channels.data?.length ? "Add another destination" : "Add a destination"}</h2>
       {!adding ? (
         <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {sys.data?.channelTypes.map((t) => (
+          {sys.data?.channelTypes.filter((t) => t.id !== "browser").map((t) => (
             <li key={t.id}>
               <button
                 onClick={() => {

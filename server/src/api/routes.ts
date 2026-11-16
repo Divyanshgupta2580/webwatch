@@ -7,6 +7,7 @@ import { getSettings, updateSettings } from "../settings.js";
 import { channelTypes, getChannelType } from "../notify/channels.js";
 import { testEvent, toNotifyEvent } from "../notify/dispatcher.js";
 import { browserAvailable } from "../fetch/browser.js";
+import { deleteSubscription, getVapid, listSubscriptions, saveSubscription, sendPush, SubscriptionInput } from "../notify/push.js";
 import { VERSION } from "../config.js";
 import { EVENT_TYPES } from "../types.js";
 
@@ -368,6 +369,35 @@ export async function registerRoutes(app: FastifyInstance) {
   app.delete<{ Params: { id: string } }>("/api/rules/:id", async (req) => {
     db().prepare("DELETE FROM notification_rules WHERE id = ?").run(Number(req.params.id));
     return { ok: true };
+  });
+
+  // ---------- browser push ----------
+  app.get("/api/push/key", async () => ({ publicKey: getVapid().publicKey }));
+  app.get("/api/push/subscriptions", async () => listSubscriptions());
+  app.post<{ Body: { subscription: SubscriptionInput; label?: string } }>("/api/push/subscribe", async (req, reply) => {
+    try {
+      const id = saveSubscription(req.body?.subscription, req.body?.label, String(req.headers["user-agent"] ?? ""));
+      reply.status(201);
+      return { id };
+    } catch (e: any) {
+      throw bad(e.message);
+    }
+  });
+  app.delete<{ Params: { id: string } }>("/api/push/subscriptions/:id", async (req) => {
+    deleteSubscription(Number(req.params.id));
+    return { ok: true };
+  });
+  app.post("/api/push/test", async () => {
+    try {
+      return await sendPush({
+        title: "WebWatch is connected",
+        body: "Browser notifications are working on this device.",
+        url: "/notifications",
+        tag: "ww-test",
+      });
+    } catch (e: any) {
+      throw bad(e.message);
+    }
   });
 
   // ---------- settings / backup ----------
