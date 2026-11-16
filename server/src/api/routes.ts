@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { getDb, nowIso, parseJson, Row, tx } from "../db/index.js";
 import { adapters, detectAdapter, getAdapter, liveContext } from "../adapters/index.js";
-import { runCheck, isRunning } from "../engine/checker.js";
+import { runCheck, isRunning, scopeSignature } from "../engine/checker.js";
 import { getSite, toSite } from "../engine/sites.js";
 import { scheduleSoon } from "../engine/scheduler.js";
 import { bulkJobs, startBulkAdd } from "../engine/bulk.js";
@@ -62,7 +62,8 @@ function productWhere(siteId: number, f: ProductQuery): { where: string; params:
   const where = ["site_id = ?"];
   const params: any[] = [siteId];
   const filter = f.filter ?? "active";
-  if (filter === "removed") where.push("removed_at IS NOT NULL");
+  // Products set aside by a category change are neither active nor "removed" from the store.
+  if (filter === "removed") where.push("removed_at IS NOT NULL AND out_of_scope_at IS NULL");
   else if (filter !== "all") where.push("removed_at IS NULL");
   if (filter === "in_stock") where.push("available = 1");
   if (filter === "out_of_stock") where.push("available = 0");
@@ -305,7 +306,7 @@ export async function registerRoutes(app: FastifyInstance) {
            SUM(first_seen_at >= ?) new_7d, SUM(watched) watched FROM products WHERE site_id = ? AND removed_at IS NULL`,
       )
       .get(new Date(Date.now() - 7 * 86400_000).toISOString(), site.id) as Row;
-    const removed = (d.prepare("SELECT COUNT(*) c FROM products WHERE site_id = ? AND removed_at IS NOT NULL").get(site.id) as Row).c;
+    const removed = (d.prepare("SELECT COUNT(*) c FROM products WHERE site_id = ? AND removed_at IS NOT NULL AND out_of_scope_at IS NULL").get(site.id) as Row).c;
     const page = site.adapter === "page"
       ? d.prepare("SELECT at, text FROM page_states WHERE site_id = ? ORDER BY id DESC LIMIT 1").get(site.id)
       : undefined;
@@ -327,6 +328,10 @@ export async function registerRoutes(app: FastifyInstance) {
       autoWatch: b.auto_watch_new != null ? !!b.auto_watch_new : site.auto_watch_new,
       tags: b.tags != null ? (Array.isArray(b.tags) ? b.tags : String(b.tags).split(",")).map((t: string) => String(t).trim().toLowerCase()).filter(Boolean).join(", ") : site.tags.join(", "),
     };
+    // Sites checked before category tracking existed: remember what they covered, so a change now is noticed.
+    if (site.baseline_done && site.scanned_scope == null) {
+      db().prepare("UPDATE sites SET scanned_scope = ? WHERE id = ?").run(scopeSignature(site), site.id);
+    }
     db()
       .prepare("UPDATE sites SET name = ?, url = ?, adapter = ?, config = ?, interval_minutes = ?, enabled = ?, auto_watch_new = ?, tags = ? WHERE id = ?")
       .run(next.name, next.url, next.adapter, JSON.stringify(next.config), next.interval, next.enabled ? 1 : 0, next.autoWatch ? 1 : 0, next.tags, site.id);

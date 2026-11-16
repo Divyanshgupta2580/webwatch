@@ -6,6 +6,7 @@ import { api, ChangeEvent, ProductPage, SiteDetail as SiteDetailT, SystemInfo } 
 import { PageHeader } from "../components/Layout";
 import { EventList } from "../components/EventItem";
 import { ConfigForm } from "../components/ConfigForm";
+import { TrackingScope } from "../components/CategoryScope";
 import { ErrorNote, Loading, SiteStatus, Stock, Thumb } from "../components/bits";
 import { ADAPTER_LABEL, dateTime, hostOf, interval, money, priceRange, timeAgo } from "../lib/format";
 import { INTERVALS } from "./AddSite";
@@ -20,7 +21,7 @@ const FILTERS = [
   ["removed", "Removed"],
 ] as const;
 
-function Products({ siteId, counts }: { siteId: number; counts: SiteDetailT["counts"] }) {
+function Products({ site, siteId, counts }: { site: SiteDetailT; siteId: number; counts: SiteDetailT["counts"] }) {
   const qc = useQueryClient();
   const [filter, setFilter] = useState("active");
   const [q, setQ] = useState("");
@@ -46,6 +47,7 @@ function Products({ siteId, counts }: { siteId: number; counts: SiteDetailT["cou
   const isLoading = list.isLoading;
   return (
     <>
+      <TrackingScope site={site} />
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-sunken px-4 py-3">
         <span>
           Watching <strong className="num">{Number(counts.watched ?? 0).toLocaleString()}</strong> of{" "}
@@ -133,7 +135,7 @@ function SiteSettings({ site }: { site: SiteDetailT }) {
   const sys = useQuery({ queryKey: ["system"], queryFn: () => api.get<SystemInfo>("/api/system") });
   const [form, setForm] = useState({ name: site.name, url: site.url, adapter: site.adapter, interval_minutes: site.interval_minutes, config: site.config, tags: site.tags.join(", ") });
   useEffect(() => setForm({ name: site.name, url: site.url, adapter: site.adapter, interval_minutes: site.interval_minutes, config: site.config, tags: site.tags.join(", ") }), [site.id]);
-  const save = useMutation({ mutationFn: () => api.patch(`/api/sites/${site.id}`, form), onSuccess: () => qc.invalidateQueries() });
+  const save = useMutation({ mutationFn: () => api.patch(`/api/sites/${site.id}`, { ...form, config: { ...form.config, categories: form.adapter === site.adapter ? site.config.categories : undefined } }), onSuccess: () => qc.invalidateQueries() });
   const adapterInfo = sys.data?.adapters.find((a) => a.id === form.adapter);
   const intervals = INTERVALS.some(([v]) => v === form.interval_minutes) ? INTERVALS : [...INTERVALS, [form.interval_minutes, interval(form.interval_minutes)] as const];
   return (
@@ -293,7 +295,7 @@ export function SiteDetail() {
       </div>
 
       <section className="panel p-5">
-        {current === "products" && <Products siteId={id} counts={s.counts} />}
+        {current === "products" && <Products site={s} siteId={id} counts={s.counts} />}
         {current === "changes" && (
           <>
             {isPage && s.page && (

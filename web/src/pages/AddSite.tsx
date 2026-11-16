@@ -6,6 +6,7 @@ import { api, ScanPreview, Site, SystemInfo } from "../lib/api";
 import { PageHeader } from "../components/Layout";
 import { ConfigForm } from "../components/ConfigForm";
 import { ErrorNote, Stock, Thumb } from "../components/bits";
+import { CategoryScope, savedCategories } from "../components/CategoryScope";
 import { money } from "../lib/format";
 
 const INTERVALS = [
@@ -65,11 +66,14 @@ export function AddSite() {
   const [config, setConfig] = useState<Record<string, any>>({});
   const [intervalMin, setIntervalMin] = useState(60);
   const [result, setResult] = useState<ScanPreview | null>(null);
+  // The address and product count as first read, for the "what to track" choice.
+  const [detected, setDetected] = useState<{ url: string; count: number } | null>(null);
 
   const detect = useMutation({
     mutationFn: () => api.post<ScanPreview>("/api/sites/detect", { url }),
     onSuccess: (r) => {
       setResult(r);
+      setDetected({ url: r.url!, count: r.count });
       setAdapter(r.adapter!);
       setUrl(r.url!);
       setName((n) => n || r.name || "");
@@ -150,6 +154,15 @@ export function AddSite() {
 
           <section className="panel space-y-5 p-5">
             <h2 className="text-lg font-bold">Tracking settings</h2>
+            {detected && (
+              <CategoryScope
+                url={detected.url}
+                adapter={adapter}
+                value={savedCategories(config)}
+                onChange={(categories) => setConfig(({ categories: _old, ...rest }) => (categories ? { ...rest, categories } : rest))}
+                urlCount={detected.count}
+              />
+            )}
             <label className="block">
               <span className="mb-1 block text-sm font-medium">Name</span>
               <input className="input" value={name} onChange={(e) => setName(e.target.value)} />

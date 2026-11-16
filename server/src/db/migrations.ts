@@ -204,4 +204,12 @@ CREATE INDEX idx_events_seen ON change_events(seen, site_id);
 CREATE INDEX idx_sites_due ON sites(enabled, next_check_at);
 `,
   },
+  {
+    version: 6,
+    name: "track chosen store categories",
+    sql: `
+ALTER TABLE sites ADD COLUMN scanned_scope TEXT;          -- what the last successful check covered (URL + categories)
+ALTER TABLE products ADD COLUMN out_of_scope_at TEXT;     -- set (with removed_at) when a category change left the product out
+`,
+  },
 ];
