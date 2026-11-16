@@ -1,5 +1,5 @@
 import nodemailer from "nodemailer";
-import notifier from "node-notifier";
+import { showDesktopNotification } from "./desktop.js";
 import { getSettings } from "../settings.js";
 import { dashboardLink, EVENT_META, eventDetail, eventLine, money, NotifyEvent, summaryTitle } from "./format.js";
 
@@ -232,23 +232,17 @@ const twilio: ChannelType = {
 const desktop: ChannelType = {
   id: "desktop",
   name: "Desktop pop-up",
-  description: "Windows/macOS/Linux notification on the computer running WebWatch.",
+  description:
+    "A pop-up on the computer running WebWatch (not when it runs in Docker or on a Raspberry Pi; use phone or browser notifications there). If nothing appears, check that notifications and \"WebWatch\" are allowed in your system settings and that Do Not Disturb is off.",
   free: true,
   fields: [],
   async send(_c, events) {
     const one = events.length === 1 ? events[0] : undefined;
-    await new Promise<void>((resolve, reject) =>
-      notifier.notify(
-        {
-          title: `WebWatch: ${summaryTitle(events)}`,
-          message: one ? [one.title, eventDetail(one)].filter(Boolean).join("\n") : events.slice(0, 4).map(eventLine).join("\n"),
-          open: one?.url ?? dashboardLink(getSettings().publicUrl),
-          appID: "WebWatch",
-          wait: false,
-        } as any,
-        (err: Error | null) => (err ? reject(err) : resolve()),
-      ),
-    );
+    await showDesktopNotification({
+      title: summaryTitle(events),
+      message: one ? [one.title, eventDetail(one)].filter(Boolean).join("\n") : events.slice(0, 4).map(eventLine).join("\n"),
+      url: dashboardLink(getSettings().publicUrl, one),
+    });
   },
 };
 
