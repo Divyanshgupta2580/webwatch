@@ -28,12 +28,25 @@ export function PreviewResult({ result }: { result: ScanPreview }) {
       ))}
       {result.page ? (
         <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-sunken p-4 font-sans text-sm text-muted">{result.page.text || "(no text found)"}</pre>
-      ) : result.count === 0 ? (
+      ) : result.count === 0 && !result.estimatedTotal ? (
         <p className="text-muted">No products found with these settings.</p>
       ) : (
         <>
           <p className="text-sm text-muted">
-            Found <strong className="num text-ink">{result.count.toLocaleString()}</strong> products. Here are the first few:
+            {result.more ? (
+              <>
+                Found{" "}
+                <strong className="num text-ink">
+                  {result.estimatedTotal ? `about ${result.estimatedTotal.toLocaleString()}` : `${result.count.toLocaleString()}+`}
+                </strong>{" "}
+                products. {result.count ? "Here are the first few; " : ""}the rest load in the background once you start watching, and you can
+                start choosing straight away.
+              </>
+            ) : (
+              <>
+                Found <strong className="num text-ink">{result.count.toLocaleString()}</strong> products. Here are the first few:
+              </>
+            )}
           </p>
           <ul className="grid gap-3 sm:grid-cols-2">
             {result.preview.map((p) => (
@@ -114,7 +127,14 @@ export function AddSite() {
       <ErrorNote error={detect.error} />
 
       {/* Offered only when the automatic readers couldn't find products. */}
-      {result && !detect.isPending && (result.adapter === "page" || result.count === 0) && adapter !== "selector" && (
+      {detect.isPending && (
+        <div className="panel mb-6 flex items-center gap-3 p-5 text-muted" role="status">
+          <LoaderCircle size={18} className="shrink-0 animate-spin motion-reduce:animate-none" />
+          Working out what kind of store this is and reading its first page of products. This usually takes a few seconds.
+        </div>
+      )}
+
+      {result && !detect.isPending && (result.adapter === "page" || (result.count === 0 && !result.estimatedTotal)) && adapter !== "selector" && (
         <section className="panel mb-6 flex flex-wrap items-center justify-between gap-4 border-tag p-5" style={{ borderColor: "var(--tag)" }}>
           <div className="max-w-prose">
             <h2 className="text-lg font-bold">We couldn't find products automatically</h2>

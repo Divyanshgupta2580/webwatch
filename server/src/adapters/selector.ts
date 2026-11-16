@@ -68,10 +68,10 @@ export const selectorAdapter: Adapter = {
   async detect() {
     return false; // never auto-selected; needs configuration
   },
-  async scan(url, config, ctx) {
+  async scan(url, config, ctx, hints) {
     const c = config as SelectorConfig;
     if (!c.itemSelector) throw new Error("Custom selector sites need a product card selector.");
-    const maxPages = Number(c.maxPages) || 5;
+    const maxPages = hints?.quick ? 1 : Number(c.maxPages) || 5;
     const products: ProductSnapshot[] = [];
     let pageUrl: string | undefined = url;
     let complete = true;
@@ -79,7 +79,9 @@ export const selectorAdapter: Adapter = {
     for (let page = 0; pageUrl && page < maxPages; page++) {
       visited.add(pageUrl);
       const { html } = await ctx.getHtml(pageUrl, { render: !!c.render, waitFor: c.itemSelector });
-      products.push(...extractWithSelectors(html, pageUrl, c));
+      const batch = extractWithSelectors(html, pageUrl, c);
+      products.push(...batch);
+      if (batch.length) hints?.onProducts?.(batch);
       const next: string | undefined = c.nextPageSelector
         ? absUrl(cheerio.load(html)(c.nextPageSelector).first().attr("href"), pageUrl)
         : undefined;

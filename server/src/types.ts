@@ -33,6 +33,8 @@ export interface ScanResult {
   /** False if the scan hit a page limit, so missing products must not count as removed. */
   complete: boolean;
   warnings?: string[];
+  /** Quick scans only: how many products the full scan will probably find, when the adapter can tell. */
+  estimatedTotal?: number;
 }
 
 export type EventType =

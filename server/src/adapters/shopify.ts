@@ -10,6 +10,8 @@ function endpoint(url: string): { base: string; json: string } {
   return { base, json: `${base}${m ? m[1] : ""}/products.json` };
 }
 
+const pageUrl = (json: string, page: number) => `${json}?limit=250&page=${page}`;
+
 export function mapShopifyProduct(p: any, base: string): ProductSnapshot {
   const variants: Variant[] = (p.variants ?? []).map((v: any) => ({
     id: String(v.id),
@@ -50,15 +52,16 @@ export const shopifyAdapter: Adapter = {
   async detect(url, ctx) {
     try {
       const { json } = endpoint(url);
-      const data = await ctx.getJson(`${json}?limit=1`);
+      // Ask for the same URL the scan starts with, so the answer doubles as the first page (the context caches it).
+      const data = await ctx.getJson(pageUrl(json, 1), { probe: true });
       return !!data && Array.isArray(data.products);
     } catch {
       return false;
     }
   },
-  async scan(url, config, ctx) {
+  async scan(url, config, ctx, hints) {
     const { base, json } = endpoint(url);
-    const maxPages = Number(config.maxPages) || 40;
+    const maxPages = hints?.quick ? 1 : Number(config.maxPages) || 40;
     const products: ProductSnapshot[] = [];
     // products.json has no currency; the public cart endpoint reports the store's currency.
     let currency: string | undefined = config.currency || undefined;
@@ -72,13 +75,15 @@ export const shopifyAdapter: Adapter = {
     }
     let complete = false;
     for (let page = 1; page <= maxPages; page++) {
-      const data = await ctx.getJson(`${json}?limit=250&page=${page}`);
+      const data = await ctx.getJson(pageUrl(json, page));
       const list: any[] = data?.products ?? [];
-      for (const p of list) {
+      const batch = list.map((p) => {
         const snap = mapShopifyProduct(p, base);
         if (currency) snap.currency = currency;
-        products.push(snap);
-      }
+        return snap;
+      });
+      products.push(...batch);
+      if (batch.length) hints?.onProducts?.(batch);
       if (list.length < 250) {
         complete = true;
         break;
@@ -87,7 +92,7 @@ export const shopifyAdapter: Adapter = {
     return {
       products,
       complete,
-      warnings: complete ? [] : [`Stopped after ${maxPages} pages; raise "Max pages" to see every product.`],
+      warnings: complete || hints?.quick ? [] : [`Stopped after ${maxPages} pages; raise "Max pages" to see every product.`],
     };
   },
 };

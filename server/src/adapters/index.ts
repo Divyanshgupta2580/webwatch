@@ -17,24 +17,73 @@ export function getAdapter(id: string): Adapter {
 }
 
 export async function detectAdapter(url: string, ctx: AdapterContext = liveContext()): Promise<Adapter> {
+  // Detection requests are guesses (most 404), so they fail fast instead of retrying.
+  const probing: AdapterContext = { ...ctx, getJson: (u, o) => ctx.getJson(u, { probe: true, ...o }) };
   for (const a of adapters) {
-    if (await a.detect(url, ctx)) return a;
+    if (await a.detect(url, probing)) return a;
   }
   return pageAdapter;
 }
 
-/** Real network context; caches plain-HTTP HTML within one scan. */
-export function liveContext(): AdapterContext {
-  const cache = new Map<string, string>();
-  return {
+/** Responses a context has already fetched (plain HTTP only), keyed by URL. */
+interface ContextCache {
+  html: Map<string, string>;
+  json: Map<string, unknown>;
+}
+const CACHE = Symbol("cache");
+type LiveContext = AdapterContext & { [CACHE]: ContextCache };
+
+/**
+ * Real network context; caches plain-HTTP HTML within one scan. With `record`, JSON responses are kept
+ * too (for the Add-a-site preview, see rememberContext); otherwise a pre-filled JSON response is used once.
+ */
+export function liveContext(opts: { cache?: ContextCache; record?: boolean } = {}): AdapterContext {
+  const cache = opts.cache ?? { html: new Map(), json: new Map() };
+  const ctx: LiveContext = {
+    [CACHE]: cache,
     getText: (url) => fetchText(url),
-    getJson: (url) => fetchJson(url, { allow404: true }),
+    async getJson(url, o = {}) {
+      if (cache.json.has(url)) {
+        const hit = cache.json.get(url);
+        if (!opts.record) cache.json.delete(url); // big catalogue pages: don't hold them for the whole scan
+        return hit as any;
+      }
+      const data = await fetchJson(url, { allow404: true, probe: o.probe });
+      if (opts.record) cache.json.set(url, data);
+      return data;
+    },
     async getHtml(url, opts = {}) {
       if (opts.render || opts.screenshot) return renderPage(url, opts);
-      if (!cache.has(url)) cache.set(url, await fetchText(url));
-      return { html: cache.get(url)! };
+      if (!cache.html.has(url)) cache.html.set(url, await fetchText(url));
+      return { html: cache.html.get(url)! };
     },
   };
+  return ctx;
+}
+
+/**
+ * What the Add-a-site preview already downloaded, kept briefly so the first full check right after
+ * "Start watching" doesn't fetch the same pages again (each one costs a polite delay).
+ */
+const remembered = new Map<string, { at: number; cache: ContextCache }>();
+const REMEMBER_MS = 10 * 60_000;
+
+export function rememberContext(url: string, ctx: AdapterContext) {
+  const cache = (ctx as Partial<LiveContext>)[CACHE];
+  if (!cache) return;
+  const now = Date.now();
+  for (const [k, v] of remembered) if (now - v.at > REMEMBER_MS) remembered.delete(k);
+  remembered.delete(url);
+  remembered.set(url, { at: now, cache });
+  // Bounded, in case someone previews lots of stores without adding them.
+  while (remembered.size > 5) remembered.delete(remembered.keys().next().value!);
+}
+
+/** A live context pre-filled with the preview's responses for this URL (used once), or a fresh one. */
+export function takeRememberedContext(url: string): AdapterContext {
+  const r = remembered.get(url);
+  remembered.delete(url);
+  return liveContext({ cache: r && Date.now() - r.at <= REMEMBER_MS ? r.cache : undefined });
 }
 
 export type { Adapter, AdapterContext };

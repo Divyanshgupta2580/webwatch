@@ -76,7 +76,7 @@ export const wooAdapter: Adapter = {
   },
   async scan(url, config, ctx, hints) {
     const origin = new URL(url).origin;
-    const maxPages = Number(config.maxPages) || 50;
+    const maxPages = hints?.quick ? 1 : Number(config.maxPages) || 50;
     let path = PATHS[0];
     const products: ProductSnapshot[] = [];
     const raw = new Map<string, any>();
@@ -93,10 +93,13 @@ export const wooAdapter: Adapter = {
         } else throw e;
       }
       const list = Array.isArray(data) ? data : [];
-      for (const p of list) {
-        products.push(mapWooProduct(p));
+      const batch = list.map((p) => {
         raw.set(String(p.id), p);
-      }
+        return mapWooProduct(p);
+      });
+      products.push(...batch);
+      // Shown right away; size/colour details are filled in when the scan finishes.
+      if (batch.length) hints?.onProducts?.(batch);
       if (list.length < 100) {
         complete = true;
         break;
@@ -105,6 +108,7 @@ export const wooAdapter: Adapter = {
 
     // Variable products only list variation IDs; fetch each variation's price/stock for watched products.
     const warnings: string[] = [];
+    if (hints?.quick) return { products, complete, warnings };
     const maxVariable = Number(config.maxVariableProducts) || 40;
     let fetched = 0;
     for (const snap of products) {

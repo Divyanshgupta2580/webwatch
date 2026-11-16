@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { getDb, nowIso, parseJson, Row, tx } from "../db/index.js";
-import { adapters, detectAdapter, getAdapter, liveContext } from "../adapters/index.js";
-import { runCheck, isRunning } from "../engine/checker.js";
+import { adapters, detectAdapter, getAdapter, liveContext, rememberContext, takeRememberedContext } from "../adapters/index.js";
+import { runCheck, isRunning, replayForLaterProducts } from "../engine/checker.js";
 import { getSite, toSite } from "../engine/sites.js";
 import { scheduleSoon } from "../engine/scheduler.js";
 import { bulkJobs, startBulkAdd } from "../engine/bulk.js";
@@ -12,7 +12,7 @@ import { testEvent, toNotifyEvent } from "../notify/dispatcher.js";
 import { browserAvailable } from "../fetch/browser.js";
 import { deleteSubscription, getVapid, listSubscriptions, saveSubscription, sendPush, SubscriptionInput } from "../notify/push.js";
 import { VERSION } from "../config.js";
-import { EVENT_TYPES } from "../types.js";
+import { EVENT_TYPES, type ScanResult } from "../types.js";
 
 class HttpError extends Error {
   constructor(public statusCode: number, message: string) {
@@ -33,6 +33,19 @@ function normaliseUrl(raw: unknown): string {
   } catch {
     throw bad("That doesn't look like a valid web address");
   }
+}
+
+/** What the Add-a-site preview shows from a quick scan. `more`: the full check will find more products. */
+function previewBody(scan: ScanResult) {
+  return {
+    count: scan.products.length,
+    estimatedTotal: scan.estimatedTotal,
+    more: !scan.page && !scan.complete,
+    preview: scan.products.slice(0, 12),
+    page: scan.page ? { text: scan.page.text.slice(0, 2000) } : undefined,
+    complete: scan.complete,
+    warnings: scan.warnings ?? [],
+  };
 }
 
 /** Hide secrets in channel configs when sending them to the browser. */
@@ -238,32 +251,23 @@ export async function registerRoutes(app: FastifyInstance) {
 
   app.post<{ Body: { url: string } }>("/api/sites/detect", async (req) => {
     const url = normaliseUrl(req.body?.url);
-    const ctx = liveContext();
+    // Quick look only (first page, no per-product requests); the full read happens in the first check,
+    // which reuses what was downloaded here.
+    const ctx = liveContext({ record: true });
     const adapter = await detectAdapter(url, ctx);
-    const scan = await adapter.scan(url, {}, ctx).catch((e) => ({ products: [], complete: false, warnings: [String(e.message)] }) as any);
+    const scan = await adapter.scan(url, {}, ctx, { quick: true }).catch((e) => ({ products: [], complete: false, warnings: [String(e.message)] }) as any);
+    rememberContext(url, ctx);
     let name = new URL(url).hostname.replace(/^www\./, "");
-    return {
-      url,
-      adapter: adapter.id,
-      name,
-      count: scan.products.length,
-      preview: scan.products.slice(0, 12),
-      page: scan.page ? { text: scan.page.text.slice(0, 2000) } : undefined,
-      warnings: scan.warnings ?? [],
-    };
+    return { url, adapter: adapter.id, name, ...previewBody(scan) };
   });
 
   app.post<{ Body: { url: string; adapter: string; config?: Record<string, any> } }>("/api/sites/preview", async (req) => {
     const url = normaliseUrl(req.body?.url);
     const adapter = getAdapter(req.body.adapter);
-    const scan = await adapter.scan(url, req.body.config ?? {}, liveContext());
-    return {
-      count: scan.products.length,
-      preview: scan.products.slice(0, 12),
-      page: scan.page ? { text: scan.page.text.slice(0, 2000) } : undefined,
-      complete: scan.complete,
-      warnings: scan.warnings ?? [],
-    };
+    const ctx = liveContext({ record: true });
+    const scan = await adapter.scan(url, req.body.config ?? {}, ctx, { quick: true });
+    rememberContext(url, ctx);
+    return previewBody(scan);
   });
 
   app.post<{ Body: Record<string, any> }>("/api/sites", async (req, reply) => {
@@ -282,8 +286,8 @@ export async function registerRoutes(app: FastifyInstance) {
     if (watchOnly || b.auto_watch_new === false) {
       db().prepare("UPDATE sites SET auto_watch_new = ? WHERE id = ?").run(watchOnly || b.auto_watch_new === false ? 0 : 1, id);
     }
-    // Run the first (baseline) check right away in the background.
-    void runCheck(id).then(() => {
+    // Run the first (baseline) check right away in the background, starting from what the preview already read.
+    void runCheck(id, takeRememberedContext(url)).then(() => {
       if (!watchOnly) return;
       const keep = new Set(watchOnly);
       const rows = db().prepare("SELECT id, external_id FROM products WHERE site_id = ?").all(id) as Row[];
@@ -408,6 +412,12 @@ export async function registerRoutes(app: FastifyInstance) {
       } else {
         const { where, params } = productWhere(siteId, b.filter ?? {});
         changes = Number(db().prepare(`UPDATE products SET watched = ? WHERE ${where}`).run(flag, ...params).changes);
+        // Still loading the store? Apply the same choice to matching products as they arrive.
+        replayForLaterProducts(siteId, (newIds) => {
+          db()
+            .prepare(`UPDATE products SET watched = ? WHERE ${where} AND id IN (${newIds.map(() => "?").join(",")})`)
+            .run(flag, ...params, ...newIds);
+        });
       }
       return { updated: changes };
     },

@@ -161,7 +161,11 @@ export interface ScanPreview {
   adapter?: string;
   name?: string;
   count: number;
-  preview: { externalId: string; title: string; url?: string; image?: string; price: number | null; currency?: string; available: boolean | null; quantity: number | null }[];
+  /** The quick look stopped early; the first check will read the rest. */
+  more?: boolean;
+  /** Roughly how many products the full read will find, when known. */
+  estimatedTotal?: number;
+  preview:{ externalId: string; title: string; url?: string; image?: string; price: number | null; currency?: string; available: boolean | null; quantity: number | null }[];
   page?: { text: string };
   complete?: boolean;
   warnings: string[];

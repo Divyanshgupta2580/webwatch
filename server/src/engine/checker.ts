@@ -26,6 +26,26 @@ export interface CheckOutcome {
 const running = new Set<number>();
 export const isRunning = (siteId: number) => running.has(siteId);
 
+/**
+ * Bulk watch/unwatch actions the user took while the first check was still loading products.
+ * Each is replayed on products that arrive later, so "Watch none" then ticking a few still means
+ * "only these" once the whole store has loaded.
+ */
+const baselineActions = new Map<number, ((newIds: number[]) => void)[]>();
+
+/** Remember a bulk action for products still to come; no-op unless the site's first check is running. */
+export function replayForLaterProducts(siteId: number, apply: (newIds: number[]) => void) {
+  if (!running.has(siteId) || getSite(siteId)?.baseline_done) return;
+  const list = baselineActions.get(siteId) ?? [];
+  list.push(apply);
+  baselineActions.set(siteId, list);
+}
+
+function replayBaselineActions(siteId: number, newIds: number[]) {
+  if (!newIds.length) return;
+  for (const apply of baselineActions.get(siteId) ?? []) apply(newIds);
+}
+
 /** Minutes to wait after `errors` consecutive failures: interval × 2^(errors-1), capped at 24 h. */
 export function backoffMinutes(interval: number, errors: number): number {
   if (errors <= 1) return interval;
@@ -171,7 +191,9 @@ export function applyProductScan(site: SiteRow, scan: ScanResult, at = nowIso())
       if (id) markVRemoved.run(at, id);
     }
 
-    const eventIds = diff.events.map((e) => insertEvent(site.id, idByExt.get(e.externalId)?.id ?? null, e, at));
+    // Until the first check completes there's nothing to compare against (it may arrive in several batches).
+    const events = site.baseline_done ? diff.events : [];
+    const eventIds = events.map((e) => insertEvent(site.id, idByExt.get(e.externalId)?.id ?? null, e, at));
     return { eventIds, newProductIds };
   });
 }
@@ -241,7 +263,19 @@ export async function runCheck(siteId: number, ctx: AdapterContext = liveContext
   const runId = Number(run.lastInsertRowid);
   try {
     const adapter = getAdapter(site.adapter);
-    const scan = await adapter.scan(site.url, site.config, ctx, scanHints(siteId));
+    const hints = scanHints(siteId);
+    if (!site.baseline_done) {
+      // First check: save products as they're read, so the user can start choosing while big stores load.
+      hints.onProducts = (batch) => {
+        try {
+          const res = applyProductScan(getSite(siteId) ?? site, { products: batch, complete: false });
+          replayBaselineActions(siteId, [...res.newProductIds.keys()]);
+        } catch (e: any) {
+          log.warn(`Saving early products for "${site.name}" failed: ${e?.message ?? e}`);
+        }
+      };
+    }
+    const scan = await adapter.scan(site.url, site.config, ctx, hints);
     let eventIds: number[] = [];
     if (scan.page) {
       eventIds = applyPageScan(site, scan.page);
@@ -251,6 +285,7 @@ export async function runCheck(siteId: number, ctx: AdapterContext = liveContext
         throw new Error("No products found this time — the store may be blocking requests or its layout changed. Nothing was marked removed.");
       }
       const res = applyProductScan(site, scan);
+      if (!site.baseline_done) replayBaselineActions(siteId, [...res.newProductIds.keys()]);
       eventIds = res.eventIds;
       await screenshotNewProducts(site, res.newProductIds, eventIds);
     }
@@ -276,5 +311,6 @@ export async function runCheck(siteId: number, ctx: AdapterContext = liveContext
     return { status: "error", error: msg, items: 0, changes: 0, eventIds: [], warnings: [] };
   } finally {
     running.delete(siteId);
+    baselineActions.delete(siteId);
   }
 }

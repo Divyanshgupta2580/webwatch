@@ -4,6 +4,8 @@ import type { ProductSnapshot } from "../types.js";
 import { absUrl, dedupe, jsonLdNodes, productFromJsonLd } from "./util.js";
 
 const DEFAULT_LINK_RE = /\/(products?|p|item|items|shop|dp)\/[^/?#]+/i;
+/** Product pages sampled for the quick Add-a-site preview. */
+const QUICK_PAGES = 3;
 
 /** Products described directly on a page (product page or ItemList with full Product nodes). */
 export function productsOnPage(html: string, url: string): ProductSnapshot[] {
@@ -88,7 +90,7 @@ export const jsonLdAdapter: Adapter = {
       return false;
     }
   },
-  async scan(url, config, ctx) {
+  async scan(url, config, ctx, hints) {
     const render = !!config.render;
     const maxProducts = Number(config.maxProducts) || 150;
     const warnings: string[] = [];
@@ -119,13 +121,25 @@ export const jsonLdAdapter: Adapter = {
       complete = false;
     }
     const products: ProductSnapshot[] = [...onPage];
+    // Quick look: visiting every product page takes a polite second each, so sample a few and leave the rest to the first check.
+    let estimatedTotal: number | undefined;
+    if (hints?.quick && links.length > QUICK_PAGES) {
+      estimatedTotal = onPage.length + links.length;
+      links = links.slice(0, QUICK_PAGES);
+      complete = false;
+    }
+    if (onPage.length) hints?.onProducts?.(dedupe(onPage));
     let failures = 0;
     for (const link of links) {
       try {
         const page = await ctx.getHtml(link, { render });
         const found = productsOnPage(page.html, link);
         // A product page normally describes one product; take the first.
-        if (found[0]) products.push({ ...found[0], url: found[0].url ?? link });
+        if (found[0]) {
+          const p = { ...found[0], url: found[0].url ?? link };
+          products.push(p);
+          hints?.onProducts?.([p]);
+        }
       } catch {
         failures++;
       }
@@ -134,6 +148,6 @@ export const jsonLdAdapter: Adapter = {
       warnings.push(`${failures} product page(s) failed to load.`);
       complete = false;
     }
-    return { products: dedupe(products), complete, warnings };
+    return { products: dedupe(products), complete, warnings, estimatedTotal };
   },
 };

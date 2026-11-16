@@ -18,9 +18,12 @@ export interface FetchOpts {
   skipRobots?: boolean;
   /** Return null on 404 instead of throwing. */
   allow404?: boolean;
+  /** A guess (store-type detection): one retry at most and a shorter timeout, so a wrong guess costs little. */
+  probe?: boolean;
 }
 
 const robotsCache = new Map<string, { at: number; robots: ReturnType<typeof robotsParser> | null }>();
+const robotsInflight = new Map<string, Promise<{ at: number; robots: ReturnType<typeof robotsParser> | null }>>();
 const lastRequestAt = new Map<string, number>();
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -41,16 +44,25 @@ export async function isAllowedByRobots(url: string): Promise<boolean> {
   const key = u.origin;
   let entry = robotsCache.get(key);
   if (!entry || Date.now() - entry.at > 6 * 3600_000) {
-    let robots = null;
-    try {
-      const robotsUrl = `${u.origin}/robots.txt`;
-      const txt = await fetchText(robotsUrl, { skipRobots: true, allow404: true, timeoutMs: 10_000 });
-      robots = txt == null ? null : robotsParser(robotsUrl, txt);
-    } catch {
-      robots = null; // unreachable robots.txt => assume allowed
+    // Requests that start together (e.g. a check plus a preview) share one robots.txt download.
+    let pending = robotsInflight.get(key);
+    if (!pending) {
+      pending = (async () => {
+        let robots = null;
+        try {
+          const robotsUrl = `${u.origin}/robots.txt`;
+          const txt = await fetchText(robotsUrl, { skipRobots: true, allow404: true, probe: true, timeoutMs: 10_000 });
+          robots = txt == null ? null : robotsParser(robotsUrl, txt);
+        } catch {
+          robots = null; // unreachable robots.txt => assume allowed
+        }
+        const fresh = { at: Date.now(), robots };
+        robotsCache.set(key, fresh);
+        return fresh;
+      })().finally(() => robotsInflight.delete(key));
+      robotsInflight.set(key, pending);
     }
-    entry = { at: Date.now(), robots };
-    robotsCache.set(key, entry);
+    entry = await pending;
   }
   if (!entry.robots) return true;
   return entry.robots.isAllowed(url, "WebWatch") !== false;
@@ -62,7 +74,8 @@ async function rawFetch(url: string, opts: FetchOpts): Promise<Response | null> 
   }
   const u = new URL(url);
   let lastErr: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const attempts = opts.probe ? 2 : 3;
+  for (let attempt = 0; attempt < attempts; attempt++) {
     await politeDelay(u.host);
     try {
       const res = await fetch(url, {
@@ -72,12 +85,12 @@ async function rawFetch(url: string, opts: FetchOpts): Promise<Response | null> 
           "Accept-Language": "en-US,en;q=0.9",
         },
         redirect: "follow",
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
+        signal: AbortSignal.timeout(opts.timeoutMs ?? (opts.probe ? 15_000 : 30_000)),
       });
       if (res.status === 404 && opts.allow404) return null;
       if (res.status === 429 || res.status >= 500) {
         lastErr = new FetchError(`HTTP ${res.status} from ${u.host}`, res.status);
-        await sleep(2000 * (attempt + 1));
+        if (attempt < attempts - 1) await sleep(2000 * (attempt + 1)); // no point waiting after the last try
         continue;
       }
       if (!res.ok) throw new FetchError(`HTTP ${res.status} fetching ${url}`, res.status);
@@ -86,7 +99,7 @@ async function rawFetch(url: string, opts: FetchOpts): Promise<Response | null> 
       if (e instanceof FetchError && e.status && e.status < 500 && e.status !== 429) throw e;
       if (e instanceof FetchError && !e.status) throw e;
       lastErr = e;
-      await sleep(1000 * (attempt + 1));
+      if (attempt < attempts - 1) await sleep(1000 * (attempt + 1));
     }
   }
   throw readableError(lastErr, u.host);

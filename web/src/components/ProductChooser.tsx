@@ -19,7 +19,9 @@ function useDebounced<T>(value: T, ms = 250) {
  * Pick which products of a site to watch. Every tick is saved immediately, and bulk actions
  * apply server-side to everything matching the current filters, so this scales to big stores.
  */
-export function ProductChooser({ siteId, onFirstUntick }: { siteId: number; onFirstUntick?: () => void }) {
+export function ProductChooser({ siteId, onFirstUntick, live }: { siteId: number; onFirstUntick?: () => void; live?: boolean }) {
+  // While the first check is still reading the store, poll so new products show up as they're saved.
+  const refetchInterval = live ? 2000 : false;
   const qc = useQueryClient();
   const [q, setQ] = useState("");
   const [type, setType] = useState("");
@@ -38,12 +40,13 @@ export function ProductChooser({ siteId, onFirstUntick }: { siteId: number; onFi
   );
   const qs = new URLSearchParams(Object.entries(filter).filter(([, v]) => v !== "") as [string, string][]).toString();
   const key = ["chooser", siteId, qs];
-  const facets = useQuery({ queryKey: ["facets", siteId], queryFn: () => api.get<ProductFacets>(`/api/sites/${siteId}/product-facets`) });
+  const facets = useQuery({ queryKey: ["facets", siteId], queryFn: () => api.get<ProductFacets>(`/api/sites/${siteId}/product-facets`), refetchInterval });
   const list = useInfiniteQuery({
     queryKey: key,
     queryFn: ({ pageParam }) => api.get<ProductPage>(`/api/sites/${siteId}/products?${qs}&limit=${PAGE}&offset=${pageParam}`),
     initialPageParam: 0,
     getNextPageParam: (last, all) => (all.length * PAGE < last.total ? all.length * PAGE : undefined),
+    refetchInterval,
   });
 
   const afterChange = () => {
@@ -54,6 +57,8 @@ export function ProductChooser({ siteId, onFirstUntick }: { siteId: number; onFi
   const toggle = useMutation({
     mutationFn: ({ id, watched }: { id: number; watched: boolean }) => api.post(`/api/sites/${siteId}/products/watch`, { ids: [id], watched }),
     onMutate: ({ id, watched }) => {
+      // An in-flight background refresh must not undo the tick.
+      void qc.cancelQueries({ queryKey: key });
       // optimistic tick
       qc.setQueryData<InfiniteData<ProductPage>>(key, (d) =>
         d && { ...d, pages: d.pages.map((p) => ({ ...p, items: p.items.map((it) => (it.id === id ? { ...it, watched } : it)) })) },
