@@ -22,6 +22,8 @@ export interface ConfigField {
 export interface ScanHints {
   /** externalIds the user is watching; undefined = all. */
   watchedIds?: Set<string>;
+  /** Product-level data is enough (add-site preview): skip per-size/colour requests. */
+  skipVariants?: boolean;
 }
 
 export interface Adapter {

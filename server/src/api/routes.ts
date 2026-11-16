@@ -240,7 +240,7 @@ export async function registerRoutes(app: FastifyInstance) {
     const url = normaliseUrl(req.body?.url);
     const ctx = liveContext();
     const adapter = await detectAdapter(url, ctx);
-    const scan = await adapter.scan(url, {}, ctx).catch((e) => ({ products: [], complete: false, warnings: [String(e.message)] }) as any);
+    const scan = await adapter.scan(url, {}, ctx, { skipVariants: true }).catch((e) => ({ products: [], complete: false, warnings: [String(e.message)] }) as any);
     let name = new URL(url).hostname.replace(/^www\./, "");
     return {
       url,
@@ -256,7 +256,7 @@ export async function registerRoutes(app: FastifyInstance) {
   app.post<{ Body: { url: string; adapter: string; config?: Record<string, any> } }>("/api/sites/preview", async (req) => {
     const url = normaliseUrl(req.body?.url);
     const adapter = getAdapter(req.body.adapter);
-    const scan = await adapter.scan(url, req.body.config ?? {}, liveContext());
+    const scan = await adapter.scan(url, req.body.config ?? {}, liveContext(), { skipVariants: true });
     return {
       count: scan.products.length,
       preview: scan.products.slice(0, 12),

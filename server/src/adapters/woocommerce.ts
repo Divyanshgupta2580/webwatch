@@ -30,27 +30,63 @@ export function mapWooProduct(p: any): ProductSnapshot {
   };
 }
 
+function toVariant(v: any, data: any): Variant {
+  const s = mapWooProduct(data);
+  const attrs = (v.attributes ?? data.variation ?? [])
+    .map((a: any) => a?.value ?? a?.option)
+    .filter(Boolean)
+    .join(" / ");
+  return {
+    id: String(v.id),
+    title: attrs || s.title,
+    price: s.price,
+    compareAtPrice: s.compareAtPrice ?? null,
+    available: s.available,
+    quantity: s.quantity,
+    sku: data.sku || undefined,
+  };
+}
+
+/** One request per variation — the slow fallback for stores whose Store API can't list variations. */
 async function fetchVariations(ctx: AdapterContext, base: string, variations: any[]): Promise<Variant[]> {
   const out: Variant[] = [];
   for (const v of variations) {
     const data = await ctx.getJson(`${base}/${v.id}`);
     if (!data) throw new Error(`variation ${v.id} not found`);
-    const s = mapWooProduct(data);
-    const attrs = (v.attributes ?? data.variation ?? [])
-      .map((a: any) => a?.value ?? a?.option)
-      .filter(Boolean)
-      .join(" / ");
-    out.push({
-      id: String(v.id),
-      title: attrs || s.title,
-      price: s.price,
-      compareAtPrice: s.compareAtPrice ?? null,
-      available: s.available,
-      quantity: s.quantity,
-      sku: data.sku || undefined,
-    });
+    out.push(toVariant(v, data));
   }
   return out;
+}
+
+/** Parents per batched variation request (keeps the URL short). */
+const PARENTS_PER_REQUEST = 20;
+
+/**
+ * Fetch the variations of many variable products with a few list requests
+ * (`?type=variation&parent=1,2,3`) instead of one request per variation — a store with
+ * 40 variable products × 7 sizes would otherwise need ~280 requests (minutes, and risks rate limits).
+ * Returns variation data keyed by variation id; null if the store doesn't support the query.
+ */
+async function fetchVariationsBatched(ctx: AdapterContext, base: string, parentIds: string[]): Promise<Map<string, any> | null> {
+  const byId = new Map<string, any>();
+  for (let i = 0; i < parentIds.length; i += PARENTS_PER_REQUEST) {
+    const chunk = parentIds.slice(i, i + PARENTS_PER_REQUEST);
+    const wanted = new Set(chunk);
+    for (let page = 1; page <= 20; page++) {
+      let data: any;
+      try {
+        data = await ctx.getJson(`${base}?type=variation&parent=${chunk.join(",")}&per_page=100&page=${page}`);
+      } catch {
+        return null;
+      }
+      if (!Array.isArray(data)) return null;
+      // Older Store APIs ignore these filters and return ordinary products — don't trust that.
+      if (data.some((x) => x?.type !== "variation" || !wanted.has(String(x?.parent)))) return null;
+      for (const x of data) byId.set(String(x.id), x);
+      if (data.length < 100) break;
+    }
+  }
+  return byId;
 }
 
 export const wooAdapter: Adapter = {
@@ -106,18 +142,26 @@ export const wooAdapter: Adapter = {
     // Variable products only list variation IDs; fetch each variation's price/stock for watched products.
     const warnings: string[] = [];
     const maxVariable = Number(config.maxVariableProducts) || 40;
-    let fetched = 0;
+    const todo: ProductSnapshot[] = [];
     for (const snap of products) {
+      if (hints?.skipVariants) break;
       const variations: any[] = raw.get(snap.externalId)?.variations ?? [];
       if (variations.length < 2) continue;
       if (hints?.watchedIds && !hints.watchedIds.has(snap.externalId)) continue;
-      if (fetched >= maxVariable) {
+      if (todo.length >= maxVariable) {
         warnings.push(`Size/colour details fetched for ${maxVariable} products this check; raise "Max products with variants" to cover more.`);
         break;
       }
-      fetched++;
+      todo.push(snap);
+    }
+    const batched = todo.length ? await fetchVariationsBatched(ctx, `${origin}${path}`, todo.map((p) => p.externalId)) : null;
+    for (const snap of todo) {
+      const variations: any[] = raw.get(snap.externalId).variations;
       try {
-        snap.variants = await fetchVariations(ctx, `${origin}${path}`, variations);
+        snap.variants =
+          batched && variations.every((v) => batched.has(String(v.id)))
+            ? variations.map((v) => toVariant(v, batched.get(String(v.id))))
+            : await fetchVariations(ctx, `${origin}${path}`, variations);
       } catch {
         snap.variants = undefined; // keep product-level tracking if a variation request fails
       }
