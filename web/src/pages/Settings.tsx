@@ -49,10 +49,6 @@ export function Settings() {
             ))}
           </div>
           <label className="block">
-            <span className="mb-1 block text-sm font-medium">Dashboard address used in notifications</span>
-            <input className="input" value={form.publicUrl ?? ""} onChange={(e) => setForm({ ...form, publicUrl: e.target.value })} />
-          </label>
-          <label className="block">
             <span className="mb-1 block text-sm font-medium">Browser identity (user agent)</span>
             <input className="input text-sm" value={form.userAgent ?? ""} onChange={(e) => setForm({ ...form, userAgent: e.target.value })} />
           </label>

@@ -23,6 +23,11 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const target = new URL(event.notification.data?.url || "/", self.location.origin).href;
+  // Product and store links open in a new tab; dashboard links reuse an open WebWatch tab.
+  if (new URL(target).origin !== self.location.origin) {
+    event.waitUntil(self.clients.openWindow(target));
+    return;
+  }
   event.waitUntil(
     (async () => {
       const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });

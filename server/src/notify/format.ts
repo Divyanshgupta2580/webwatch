@@ -6,6 +6,8 @@ export interface NotifyEvent {
   title: string;
   siteId: number;
   siteName: string;
+  /** The URL the site was added with (the store, a category, or a watched page). */
+  siteUrl?: string | null;
   productId: number | null;
   oldValue: string | null;
   newValue: string | null;
@@ -110,8 +112,37 @@ export function summaryTitle(events: NotifyEvent[]): string {
   return `${events.length} changes on ${sites.length === 1 ? sites[0] : `${sites.length} sites`}`;
 }
 
-export function dashboardLink(base: string, e?: NotifyEvent): string {
-  const b = base.replace(/\/$/, "");
-  if (!e) return `${b}/changes`;
-  return e.productId ? `${b}/products/${e.productId}` : `${b}/sites/${e.siteId}`;
+/** Only http(s) links leave WebWatch; anything else from a store is ignored. */
+function safeUrl(u: string | null | undefined): string | null {
+  if (!u) return null;
+  try {
+    const url = new URL(u);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The store's homepage for an event, e.g. "https://kith.com/". */
+export function storeLink(e: NotifyEvent): string | null {
+  const u = safeUrl(e.siteUrl) ?? safeUrl(e.url);
+  return u ? new URL(u).origin + "/" : null;
+}
+
+/**
+ * Where a notification about this event should take you: the product page on the store,
+ * or the store itself when the product was removed (its page is usually gone).
+ * Page-watch events go to the watched page.
+ */
+export function eventLink(e: NotifyEvent): string | null {
+  if (e.type === "REMOVED") return storeLink(e);
+  if (e.type === "PAGE_CHANGED") return safeUrl(e.siteUrl) ?? safeUrl(e.url);
+  return safeUrl(e.url) ?? storeLink(e);
+}
+
+/** One link for a whole message: the event's own link, or the store when every change is from one store. */
+export function messageLink(events: NotifyEvent[]): string | null {
+  if (events.length === 1) return eventLink(events[0]);
+  const stores = [...new Set(events.map(storeLink).filter(Boolean))];
+  return stores.length === 1 && events.every((e) => e.siteId === events[0].siteId) ? stores[0] : null;
 }

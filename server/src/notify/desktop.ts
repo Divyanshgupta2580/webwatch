@@ -118,14 +118,16 @@ export function ensureRegistered(run: Runner = defaultRunner): Promise<boolean> 
   return registered;
 }
 
-/** Listen on a named pipe so a click on the toast opens the dashboard page. */
+/** Listen on a named pipe so a click on the toast opens the link (the product or store page). */
 function listenForClick(url: string): string {
   const pipe = `\\\\.\\pipe\\webwatch-${process.pid}-${Date.now()}`;
   const server = net.createServer((sock) => {
     sock.on("data", (d) => {
       const msg = d.toString("utf16le") + d.toString();
       if (/activate/i.test(msg) && !/dismiss|timeout/i.test(msg)) {
-        spawn("cmd", ["/c", "start", "", url], { windowsHide: true, detached: true }).unref();
+        // explorer.exe opens the link in the default browser without a shell, so characters like "&" in a
+        // store's product URL can't be read as commands (cmd /c start would).
+        spawn("explorer.exe", [url], { windowsHide: true, detached: true }).unref();
       }
       server.close();
     });
