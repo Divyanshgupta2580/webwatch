@@ -125,9 +125,10 @@ function listenForClick(url: string): string {
     sock.on("data", (d) => {
       const msg = d.toString("utf16le") + d.toString();
       if (/activate/i.test(msg) && !/dismiss|timeout/i.test(msg)) {
-        // explorer.exe opens the link in the default browser without a shell, so characters like "&" in a
-        // store's product URL can't be read as commands (cmd /c start would).
-        spawn("explorer.exe", [url], { windowsHide: true, detached: true }).unref();
+        // Opens the link in the default browser without a shell, so "&" in a store's product URL can't be read
+        // as a command (cmd /c start would). explorer.exe is no good either: links with a query string open a
+        // File Explorer window instead.
+        spawn("rundll32.exe", ["url.dll,FileProtocolHandler", url], { windowsHide: true, detached: true }).unref();
       }
       server.close();
     });
