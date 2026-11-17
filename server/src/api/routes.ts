@@ -284,9 +284,8 @@ export async function registerRoutes(app: FastifyInstance) {
     const id = Number(r.lastInsertRowid);
     // "Only watch these" (from the visual picker): applied once the baseline check has recorded the products.
     const watchOnly: string[] | null = Array.isArray(b.watch_only) ? b.watch_only.map(String).slice(0, 5000) : null;
-    if (watchOnly || b.auto_watch_new === false) {
-      db().prepare("UPDATE sites SET auto_watch_new = ? WHERE id = ?").run(watchOnly || b.auto_watch_new === false ? 0 : 1, id);
-    }
+    // Picking only some products doesn't turn off watching new ones; only an explicit choice does.
+    if (b.auto_watch_new === false) db().prepare("UPDATE sites SET auto_watch_new = 0 WHERE id = ?").run(id);
     // Run the first (baseline) check right away in the background, starting from what the preview already read.
     void runCheck(id, takeRememberedContext(url)).then(() => {
       if (!watchOnly) return;

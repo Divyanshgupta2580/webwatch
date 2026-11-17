@@ -93,12 +93,8 @@ export function ChooseProducts() {
             </span>
           </section>
           <section className="panel p-5">
-            <ProductChooser
-              siteId={id}
-              live={loading}
-              // Picking specific products usually means "not everything new either" — switch it off once, visibly.
-              onFirstUntick={() => isNew && s.auto_watch_new && setAutoWatch.mutate(false)}
-            />
+            {/* Unticking products never changes the setting above; only the toggle does. */}
+            <ProductChooser siteId={id} live={loading} />
           </section>
           <div className="mt-6 flex justify-end">
             <button className="btn btn-primary px-6 py-2.5" onClick={done}>

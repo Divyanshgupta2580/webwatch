@@ -19,7 +19,7 @@ function useDebounced<T>(value: T, ms = 250) {
  * Pick which products of a site to watch. Every tick is saved immediately, and bulk actions
  * apply server-side to everything matching the current filters, so this scales to big stores.
  */
-export function ProductChooser({ siteId, onFirstUntick, live }: { siteId: number; onFirstUntick?: () => void; live?: boolean }) {
+export function ProductChooser({ siteId, live }: { siteId: number; live?: boolean }) {
   // While the first check is still reading the store, poll so new products show up as they're saved.
   const refetchInterval = live ? 2000 : false;
   const qc = useQueryClient();
@@ -29,7 +29,6 @@ export function ProductChooser({ siteId, onFirstUntick, live }: { siteId: number
   const [show, setShow] = useState<"" | "1" | "0">("");
   const [minPrice, setMinPrice] = useState("");
   const [maxPrice, setMaxPrice] = useState("");
-  const [untickedOnce, setUntickedOnce] = useState(false);
   const dq = useDebounced(q);
   const dMin = useDebounced(minPrice);
   const dMax = useDebounced(maxPrice);
@@ -63,20 +62,12 @@ export function ProductChooser({ siteId, onFirstUntick, live }: { siteId: number
       qc.setQueryData<InfiniteData<ProductPage>>(key, (d) =>
         d && { ...d, pages: d.pages.map((p) => ({ ...p, items: p.items.map((it) => (it.id === id ? { ...it, watched } : it)) })) },
       );
-      if (!watched && !untickedOnce) {
-        setUntickedOnce(true);
-        onFirstUntick?.();
-      }
     },
     onSettled: afterChange,
   });
   const bulk = useMutation({
     mutationFn: (watched: boolean) => api.post(`/api/sites/${siteId}/products/watch`, { watched, filter }),
-    onSuccess: (_d, watched) => {
-      if (!watched && !untickedOnce) {
-        setUntickedOnce(true);
-        onFirstUntick?.();
-      }
+    onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["chooser", siteId] });
       afterChange();
     },
