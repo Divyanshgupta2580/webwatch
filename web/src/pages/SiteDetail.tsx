@@ -21,16 +21,46 @@ const FILTERS = [
   ["removed", "Removed"],
 ] as const;
 
+const SHOW_KEY = "webwatch.products.show";
+
+/** "watched" or "all", remembered across sites and visits (browser storage may be unavailable). */
+function useShowPreference(): ["watched" | "all", (v: "watched" | "all") => void] {
+  const [show, setShow] = useState<"watched" | "all">(() => {
+    try {
+      return localStorage.getItem(SHOW_KEY) === "all" ? "all" : "watched";
+    } catch {
+      return "watched";
+    }
+  });
+  const save = (v: "watched" | "all") => {
+    setShow(v);
+    try {
+      localStorage.setItem(SHOW_KEY, v);
+    } catch {
+      /* not saved; fine */
+    }
+  };
+  return [show, save];
+}
+
 function Products({ site, siteId, counts }: { site: SiteDetailT; siteId: number; counts: SiteDetailT["counts"] }) {
   const qc = useQueryClient();
   const [filter, setFilter] = useState("active");
   const [q, setQ] = useState("");
   const [sort, setSort] = useState("title");
-  const key = ["products", siteId, filter, q, sort];
+  const [showPref, setShow] = useShowPreference();
+  const watchedCount = Number(counts.watched ?? 0);
+  const totalCount = Number(counts.total ?? 0);
+  // Nothing hidden to choose between when every product (or none) is watched; removed products ignore watching.
+  const canHide = watchedCount > 0 && watchedCount < totalCount && filter !== "removed";
+  const show = canHide ? showPref : "all";
+  const key = ["products", siteId, filter, q, sort, show];
   const list = useInfiniteQuery({
     queryKey: key,
     queryFn: ({ pageParam }) =>
-      api.get<ProductPage>(`/api/sites/${siteId}/products?filter=${filter}&sort=${sort}&q=${encodeURIComponent(q)}&limit=100&offset=${pageParam}`),
+      api.get<ProductPage>(
+        `/api/sites/${siteId}/products?filter=${filter}&sort=${sort}&q=${encodeURIComponent(q)}${show === "watched" ? "&watched=1" : ""}&limit=100&offset=${pageParam}`,
+      ),
     initialPageParam: 0,
     getNextPageParam: (last, all) => (all.length * 100 < last.total ? all.length * 100 : undefined),
   });
@@ -50,8 +80,8 @@ function Products({ site, siteId, counts }: { site: SiteDetailT; siteId: number;
       <TrackingScope site={site} />
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-sunken px-4 py-3">
         <span>
-          Watching <strong className="num">{Number(counts.watched ?? 0).toLocaleString()}</strong> of{" "}
-          <span className="num">{Number(counts.total ?? 0).toLocaleString()}</span> products for price and stock changes. New products always
+          Watching <strong className="num">{watchedCount.toLocaleString()}</strong> of{" "}
+          <span className="num">{totalCount.toLocaleString()}</span> products for price and stock changes. New products always
           alert you.
         </span>
         <Link to={`/sites/${siteId}/choose`} className="btn">
@@ -59,6 +89,25 @@ function Products({ site, siteId, counts }: { site: SiteDetailT; siteId: number;
         </Link>
       </div>
       <div className="mb-4 flex flex-wrap items-center gap-2">
+        {canHide && (
+          <div className="flex gap-1 rounded-lg border border-line p-1" role="group" aria-label="Which products to list">
+            {(
+              [
+                ["watched", `Watched (${watchedCount.toLocaleString()})`],
+                ["all", `All products (${totalCount.toLocaleString()})`],
+              ] as const
+            ).map(([v, l]) => (
+              <button
+                key={v}
+                onClick={() => setShow(v)}
+                aria-pressed={show === v}
+                className={`rounded-md px-3 py-1 text-sm font-medium ${show === v ? "bg-ink text-paper" : "text-muted hover:text-ink"}`}
+              >
+                {l}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex flex-wrap gap-1 rounded-lg bg-sunken p-1" role="group" aria-label="Filter products">
           {FILTERS.map(([v, l]) => (
             <button
@@ -82,7 +131,18 @@ function Products({ site, siteId, counts }: { site: SiteDetailT; siteId: number;
       {isLoading ? (
         <Loading />
       ) : !data?.length ? (
-        <p className="py-8 text-center text-muted">No products match.</p>
+        <p className="py-8 text-center text-muted">
+          {show === "watched" ? (
+            <>
+              No watched products match.{" "}
+              <button className="font-medium text-ink underline" onClick={() => setShow("all")}>
+                Show all products
+              </button>
+            </>
+          ) : (
+            "No products match."
+          )}
+        </p>
       ) : (
         <ul className="divide-y divide-line">
           {data.map((p) => (
