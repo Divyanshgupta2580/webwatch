@@ -2,7 +2,7 @@ import nodemailer from "nodemailer";
 import { showDesktopNotification } from "./desktop.js";
 import { sendPush } from "./push.js";
 import { getSettings } from "../settings.js";
-import { dashboardLink, EVENT_META, eventDetail, eventLine, money, NotifyEvent, summaryTitle } from "./format.js";
+import { EVENT_META, eventDetail, eventLine, eventLink, messageLink, money, NotifyEvent, summaryTitle } from "./format.js";
 
 export interface ChannelField {
   key: string;
@@ -42,9 +42,11 @@ function capped(events: NotifyEvent[]) {
 
 function plainText(events: NotifyEvent[]) {
   const { shown, more } = capped(events);
-  const lines = shown.map(eventLine);
+  // One change: a single link at the end. Several: each change gets its own link underneath.
+  const lines = events.length === 1 ? shown.map(eventLine) : shown.flatMap((e) => [eventLine(e), eventLink(e) ?? ""]).filter(Boolean);
   if (more) lines.push(`…and ${more} more`);
-  lines.push(dashboardLink(getSettings().publicUrl, events.length === 1 ? events[0] : undefined));
+  const link = events.length === 1 ? messageLink(events) : null;
+  if (link) lines.push(link);
   return lines.join("\n");
 }
 
@@ -59,11 +61,12 @@ const discord: ChannelType = {
   async send(c, events) {
     required(c, "webhookUrl");
     const { shown, more } = capped(events);
+    const store = events.length > 1 ? messageLink(events) : null;
     const embeds = shown.slice(0, 10).map((e) => {
       const m = EVENT_META[e.type];
       return {
         title: `${m.emoji} ${e.title}`.slice(0, 256),
-        url: e.url ?? undefined,
+        url: eventLink(e) ?? undefined,
         description: [m.label, eventDetail(e)].filter(Boolean).join(" — ").slice(0, 2000),
         color: m.color,
         thumbnail: e.image ? { url: e.image } : undefined,
@@ -73,7 +76,7 @@ const discord: ChannelType = {
     });
     await post(c.webhookUrl, {
       username: "WebWatch",
-      content: `**${summaryTitle(events)}**${more ? ` (+${more} more)` : ""} · <${dashboardLink(getSettings().publicUrl)}>`,
+      content: `**${summaryTitle(events)}**${more ? ` (+${more} more)` : ""}${store ? ` · <${store}>` : ""}`,
       embeds,
     });
   },
@@ -102,7 +105,7 @@ const ntfy: ChannelType = {
         message: plainText(events),
         tags: [...new Set(events.map((e) => EVENT_META[e.type].tag))].slice(0, 5),
         priority: Number(c.priority) || 3,
-        click: one?.url ?? dashboardLink(getSettings().publicUrl),
+        click: messageLink(events) ?? undefined,
         attach: one?.image ?? undefined,
       },
       c.token ? { Authorization: `Bearer ${c.token}` } : {},
@@ -123,7 +126,8 @@ const telegram: ChannelType = {
     required(c, "botToken", "chatId");
     const { shown, more } = capped(events);
     const lines = shown.map((e) => {
-      const t = e.url ? `<a href="${esc(e.url)}">${esc(e.title)}</a>` : esc(e.title);
+      const link = eventLink(e);
+      const t = link ? `<a href="${esc(link)}">${esc(e.title)}</a>` : esc(e.title);
       const d = eventDetail(e);
       return `${EVENT_META[e.type].emoji} <b>${EVENT_META[e.type].label}</b>: ${t}${d ? ` — ${esc(d)}` : ""}`;
     });
@@ -165,12 +169,13 @@ const email: ChannelType = {
   fields: [...emailFields, { key: "to", label: "Send to", type: "text", required: true }],
   async send(c, events) {
     const { shown, more } = capped(events);
-    const base = getSettings().publicUrl;
+    const store = events.length > 1 ? messageLink(events) : null;
     const rows = shown
       .map((e) => {
         const m = EVENT_META[e.type];
         const img = e.image ? `<img src="${esc(e.image)}" width="64" style="border-radius:6px">` : "";
-        const title = e.url ? `<a href="${esc(e.url)}">${esc(e.title)}</a>` : esc(e.title);
+        const link = eventLink(e);
+        const title = link ? `<a href="${esc(link)}">${esc(e.title)}</a>` : esc(e.title);
         return `<tr><td style="padding:8px">${img}</td><td style="padding:8px"><div style="color:#${m.color
           .toString(16)
           .padStart(6, "0")};font-weight:600">${m.emoji} ${m.label}</div><div>${title}</div><div style="color:#555">${esc(
@@ -185,7 +190,7 @@ const email: ChannelType = {
       text: plainText(events),
       html: `<div style="font-family:system-ui,sans-serif"><h2>${esc(summaryTitle(events))}</h2><table>${rows}</table>${
         more ? `<p>…and ${more} more.</p>` : ""
-      }<p><a href="${esc(dashboardLink(base))}">Open dashboard</a></p></div>`,
+      }${store ? `<p><a href="${esc(store)}">Open ${esc(events[0].siteName)}</a></p>` : ""}</div>`,
     });
   },
 };
@@ -242,7 +247,7 @@ const desktop: ChannelType = {
     await showDesktopNotification({
       title: summaryTitle(events),
       message: one ? [one.title, eventDetail(one)].filter(Boolean).join("\n") : events.slice(0, 4).map(eventLine).join("\n"),
-      url: dashboardLink(getSettings().publicUrl, one),
+      url: messageLink(events) ?? undefined,
     });
   },
 };
@@ -256,11 +261,11 @@ const browser: ChannelType = {
   fields: [],
   async send(_c, events) {
     const one = events.length === 1 ? events[0] : undefined;
-    const path = one ? (one.productId ? `/products/${one.productId}` : `/sites/${one.siteId}`) : "/changes";
     await sendPush({
       title: summaryTitle(events),
       body: one ? [one.title, eventDetail(one)].filter(Boolean).join("\n") : events.slice(0, 5).map(eventLine).join("\n"),
-      url: path,
+      // The store's page when the message has one link; otherwise the dashboard's change list.
+      url: messageLink(events) ?? "/changes",
       image: one?.image ?? null,
       tag: one ? `ww-${one.id}` : `ww-batch-${events[0]?.id ?? 0}`,
     });

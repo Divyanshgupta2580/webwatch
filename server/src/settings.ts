@@ -11,8 +11,6 @@ export interface Settings {
   requestDelayMs: number;
   /** Take Playwright screenshots of newly found products (needs the browser installed). */
   screenshotNewProducts: boolean;
-  /** Base URL used for links in notifications. */
-  publicUrl: string;
   /** Max individual events per notification before collapsing into a summary. */
   maxEventsPerMessage: number;
 }
@@ -27,7 +25,6 @@ export const defaultSettings: Settings = {
   maxConcurrentChecks: 4,
   requestDelayMs: 1000,
   screenshotNewProducts: false,
-  publicUrl: "http://localhost:8000",
   maxEventsPerMessage: 8,
 };
 

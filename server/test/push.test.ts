@@ -60,9 +60,9 @@ describe("browser push", () => {
     expect(sent[0].body.url).toBe("/notifications");
   });
 
-  it("channel sends event payloads with a dashboard link", async () => {
-    await getChannelType("browser").send({}, [{ ...testEvent(), productId: 7, image: "https://img.test/x.jpg" }]);
-    expect(sent[0].body).toMatchObject({ url: "/products/7", image: "https://img.test/x.jpg" });
+  it("channel sends event payloads linking to the product on the store", async () => {
+    await getChannelType("browser").send({}, [{ ...testEvent(), productId: 7, url: "https://shop.test/products/x", image: "https://img.test/x.jpg" }]);
+    expect(sent[0].body).toMatchObject({ url: "https://shop.test/products/x", image: "https://img.test/x.jpg" });
     expect(sent[0].body.body).toContain("$49.99 → $39.99");
   });
 

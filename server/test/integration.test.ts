@@ -198,6 +198,16 @@ describe("choosing products to watch", () => {
     const watchedOnly = (await api("GET", `/api/sites/${siteId}/products?watched=1`)).body;
     expect(watchedOnly.items.map((p: any) => p.title).sort()).toEqual(["Product 70", "Product 72"]);
     expect(watchedOnly.total).toBe(2);
+    // unwatching products never switches off "watch new products automatically"
+    expect((await api("GET", `/api/sites/${siteId}`)).body.auto_watch_new).toBe(true);
+  });
+
+  it("picking only some products on the page keeps watching new products on", async () => {
+    const { body } = await api("POST", "/api/sites", { url: `${base}/?picked`, adapter: "shopify", name: "Picked store", watch_only: ["70"] });
+    await waitIdle(body.id);
+    expect((await api("GET", `/api/sites/${body.id}`)).body.auto_watch_new).toBe(true);
+    expect((await api("GET", `/api/sites/${body.id}/product-facets`)).body).toMatchObject({ watched: 1 });
+    await api("DELETE", `/api/sites/${body.id}`);
   });
 
   it("unwatched products change silently; new products still alert", async () => {

@@ -16,7 +16,7 @@ export function loadEvents(ids: number[]): NotifyEvent[] {
   if (!ids.length) return [];
   const rows = getDb()
     .prepare(
-      `SELECT e.*, s.name AS site_name, s.tags AS site_tags, p.currency, p.url AS product_url, p.image AS product_image
+      `SELECT e.*, s.name AS site_name, s.url AS site_url, s.tags AS site_tags, p.currency, p.url AS product_url, p.image AS product_image
        FROM change_events e JOIN sites s ON s.id = e.site_id LEFT JOIN products p ON p.id = e.product_id
        WHERE e.id IN (${ids.map(() => "?").join(",")}) ORDER BY e.id`,
     )
@@ -32,6 +32,7 @@ export function toNotifyEvent(r: Row): NotifyEvent {
     title: r.title,
     siteId: r.site_id,
     siteName: r.site_name,
+    siteUrl: r.site_url ?? null,
     productId: r.product_id,
     oldValue: r.old_value,
     newValue: r.new_value,
