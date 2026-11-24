@@ -61,9 +61,9 @@ const sizes = opt.sizes
   .filter(Boolean)
   .map((x) => {
     const [ocpus, memoryInGBs] = x.split("/").map(Number);
-    // Always Free: 4 OCPUs and 24 GB in total; Arm VMs need 1-64 GB per OCPU.
-    if (!(ocpus >= 1 && ocpus <= 4 && memoryInGBs >= ocpus && memoryInGBs <= 24)) {
-      fail(`Size "${x}" isn't allowed. Use OCPUs/GB, e.g. 1/6, with up to 4 OCPUs and 24 GB (at least 1 GB per OCPU).`);
+    // Always Free: 4 OCPUs and 24 GB in total; Arm VMs need whole OCPUs and 1-64 GB per OCPU.
+    if (!(Number.isInteger(ocpus) && ocpus >= 1 && ocpus <= 4 && memoryInGBs >= ocpus && memoryInGBs <= 24)) {
+      fail(`Size "${x}" isn't allowed. Use OCPUs/GB, e.g. 1/6, with 1-4 whole OCPUs and up to 24 GB (at least 1 GB per OCPU).`);
     }
     return { ocpus, memoryInGBs };
   });
