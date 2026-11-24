@@ -23,6 +23,14 @@ import * as common from "oci-common";
 import * as core from "oci-core";
 import * as identity from "oci-identity";
 
+// The SDK prints its own note after every failed request; this script reports those itself, more clearly.
+for (const level of ["log", "warn", "info"]) {
+  const orig = console[level];
+  console[level] = (...args) => {
+    if (!/^(All retry attempts have exhausted|Request cannot be retried)/.test(String(args[0]))) orig(...args);
+  };
+}
+
 const SHAPE = "VM.Standard.A1.Flex";
 const VCN_NAME = "webwatch-vcn";
 const SUBNET_NAME = "webwatch-subnet";
@@ -31,7 +39,7 @@ const { values: opt } = parseArgs({
   options: {
     ocpus: { type: "string", default: "1" },
     memory: { type: "string", default: "6" },
-    interval: { type: "string", default: "60" },
+    interval: { type: "string", default: "60" }, // seconds between attempts
     name: { type: "string", default: "webwatch" },
     "ssh-key": { type: "string", default: path.join(os.homedir(), ".ssh", "id_ed25519.pub") },
     "boot-gb": { type: "string", default: "50" },
@@ -186,12 +194,18 @@ async function ensureNetwork() {
   return subnet.id;
 }
 
-/** "capacity" = try again later; "throttled" = slow down; anything else is a real problem. */
+/**
+ * "capacity" = try again later; "throttled" = slow down; "network" = connection trouble, try again;
+ * anything else is a real problem.
+ */
 function classify(e) {
-  const msg = String(e?.message ?? e);
+  const msg = `${e?.message ?? e} ${e?.cause?.code ?? ""} ${e?.cause?.message ?? ""}`;
   if (/out of (host )?capacity/i.test(msg)) return "capacity";
   if (e?.statusCode === 429 || /too ?many ?requests/i.test(msg)) return "throttled";
   if (e?.statusCode >= 500) return "capacity"; // Oracle reports capacity problems as 500 InternalError
+  if (/fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|network|timed? ?out/i.test(msg)) {
+    return "network";
+  }
   return "fatal";
 }
 
@@ -224,9 +238,12 @@ async function main() {
   log(`Region ${region}, ${ads.length} availability domain(s). Image: ${image.displayName}`);
   log(`Asking for ${SHAPE} with ${ocpus} OCPU / ${memoryInGBs} GB every ${intervalMs / 1000}s until it works. Ctrl+C to stop.`);
 
+  // One availability domain per attempt, in turn: Oracle allows free accounts only a few launch requests a minute.
   let delay = intervalMs;
-  for (let round = 1; ; round++) {
-    for (const ad of ads) {
+  for (let attempt = 1; ; attempt++) {
+    const ad = ads[(attempt - 1) % ads.length];
+    const adName = ad.split(":").pop();
+    {
       try {
         const { instance } = await compute.launchInstance({
           launchInstanceDetails: {
@@ -240,11 +257,11 @@ async function main() {
             metadata: { ssh_authorized_keys: sshKey },
           },
         });
-        log(`Got one in ${ad.split(":").pop()} on attempt ${round}.`);
+        log(`Got one in ${adName} on attempt ${attempt}.`);
         const ip = await waitForIp(instance.id);
         console.log(`\n✅ Your VM "${opt.name}" is running${ip ? ` at ${ip}` : ""}.`);
         if (ip) console.log(`   Connect with:  ssh -i "${sshKeyPath.replace(/\.pub$/, "")}" ubuntu@${ip}`);
-        console.log("   Next: follow step 4 of deploy/oracle/README.md.\n");
+        console.log("   Next: continue from step 3 of deploy/oracle/README.md.\n");
         process.stdout.write("\x07"); // terminal bell
         return;
       } catch (e) {
@@ -252,18 +269,24 @@ async function main() {
         if (kind === "fatal") {
           fail(`Oracle refused the request (${e.statusCode ?? "?"} ${e.serviceCode ?? ""}): ${e.message}`);
         }
-        if (kind === "throttled") delay = Math.min(delay * 2, 10 * 60_000);
-        log(`Round ${round}, ${ad.split(":").pop()}: ${kind === "throttled" ? "too many requests, slowing down" : "no capacity"}.`);
+        if (kind === "throttled") delay = Math.min(delay * 2, 15 * 60_000);
+        else delay = Math.max(intervalMs, Math.round(delay * 0.8)); // ease back to the normal pace
+        const what = { capacity: "no capacity", throttled: "too many requests", network: "network hiccup" }[kind];
+        log(`Attempt ${attempt}, ${adName}: ${what}. Next try in ${Math.round(delay / 1000)}s.`);
       }
-      await sleep(5_000);
     }
-    // Before waiting, make sure a launch that reported an error didn't create a VM after all.
-    if (await existingInstance()) {
-      log(`A VM named "${opt.name}" now exists. Check the console. Stopping.`);
-      return;
+    // After each pass over the domains, make sure a launch that reported an error didn't create a VM after all.
+    if (attempt % ads.length === 0) {
+      try {
+        if (await existingInstance()) {
+          log(`A VM named "${opt.name}" now exists. Check Compute → Instances in the console. Stopping.`);
+          return;
+        }
+      } catch {
+        // a failed check is retried after the next pass
+      }
     }
     await sleep(delay);
-    delay = Math.max(intervalMs, Math.round(delay * 0.9)); // ease back toward the normal pace after throttling
   }
 }
 
