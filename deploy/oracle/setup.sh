@@ -45,13 +45,15 @@ if [ ! -f .env ]; then
   generated=$(openssl rand -base64 18 | tr -d '/+=')
   read -r -s -p "Dashboard password [press Enter to generate one]: " password; echo
   password=${password:-$generated}
+  # Written single-quoted so Docker Compose keeps $, #, spaces etc. literally; a single quote can't be stored that way.
+  case $password in *"'"*) echo "The password can't contain a single quote ('). Run ./setup.sh again."; exit 1 ;; esac
 
   tz=$(timedatectl show -p Timezone --value 2>/dev/null || echo UTC)
   read -r -p "Time zone for alerts [$tz]: " tz_in
   tz=${tz_in:-$tz}
 
   umask 077
-  printf 'WEBWATCH_DOMAIN=%s\nWEBWATCH_PASSWORD=%s\nTZ=%s\n' "$domain" "$password" "$tz" > .env
+  printf "WEBWATCH_DOMAIN=%s\nWEBWATCH_PASSWORD='%s'\nTZ=%s\n" "$domain" "$password" "$tz" > .env
   if [ "$password" = "$generated" ]; then
     echo "  Generated password: $password   (also saved in deploy/oracle/.env)"
   fi
