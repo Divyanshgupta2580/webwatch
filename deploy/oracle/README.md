@@ -19,8 +19,8 @@ never charged), and an SSH key (the console can make one for you).
    - **Networking:** keep the defaults (new VCN, public subnet, assign a public IPv4 address).
    - **SSH keys:** upload your public key, or let the console generate a pair and download both files.
    - **Boot volume:** the default (about 47 GB) is fine.
-3. Click **Create**. If you get **"Out of capacity"**, try another availability domain in the same form, or try again
-   later. Free Arm capacity comes and goes.
+3. Click **Create**. If you get **"Out of host capacity"**, try another availability domain in the same form. If
+   that keeps failing, let [create-vm](create-vm/README.md) retry for you until a slot frees up. It also does step 2.
 4. When it's running, copy its **Public IP address** from the instance page.
 
 ## 2. Open ports 80 and 443

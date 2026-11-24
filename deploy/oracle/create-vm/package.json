@@ -1,0 +1,14 @@
+{
+  "name": "webwatch-oracle-create-vm",
+  "private": true,
+  "description": "Keeps asking Oracle Cloud for a free Arm VM until one is available, then prints its IP.",
+  "type": "module",
+  "scripts": {
+    "start": "node create-vm.mjs"
+  },
+  "dependencies": {
+    "oci-common": "2.145.0",
+    "oci-core": "2.145.0",
+    "oci-identity": "2.145.0"
+  }
+}
