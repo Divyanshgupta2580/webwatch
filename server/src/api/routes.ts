@@ -105,6 +105,24 @@ function productWhere(siteId: number, f: ProductQuery): { where: string; params:
   return { where: where.join(" AND "), params };
 }
 
+/**
+ * Delete sites. Their site-only notification rules go with them (foreign key), and a channel without rules gets
+ * every alert, so a channel left with no rules is turned off instead of suddenly sending everything.
+ */
+export function deleteSites(ids: number[]) {
+  const d = getDb();
+  const marks = ids.map(() => "?").join(",");
+  tx(d, () => {
+    const affected = (d.prepare(`SELECT DISTINCT channel_id FROM notification_rules WHERE site_id IN (${marks})`).all(...ids) as Row[]).map((r) => r.channel_id);
+    d.prepare(`DELETE FROM sites WHERE id IN (${marks})`).run(...ids);
+    const off = d.prepare(
+      `UPDATE notification_channels SET enabled = 0, last_error = 'Turned off: its rules were only for sites you deleted. Add a rule or turn it back on.'
+       WHERE id = ? AND NOT EXISTS (SELECT 1 FROM notification_rules WHERE channel_id = ?)`,
+    );
+    for (const id of affected) off.run(id, id);
+  });
+}
+
 const EVENT_SELECT =`SELECT e.*, s.name AS site_name, p.currency, p.url AS product_url, p.image AS product_image
   FROM change_events e JOIN sites s ON s.id = e.site_id LEFT JOIN products p ON p.id = e.product_id`;
 
@@ -217,7 +235,7 @@ export async function registerRoutes(app: FastifyInstance) {
         break;
       }
       case "delete":
-        each("DELETE FROM sites WHERE id = ?");
+        deleteSites(ids);
         break;
       default:
         throw bad("Unknown action");
@@ -278,22 +296,17 @@ export async function registerRoutes(app: FastifyInstance) {
     const s = getSettings();
     const interval = Math.max(s.minIntervalMinutes, Number(b.interval_minutes) || s.defaultIntervalMinutes);
     const name = String(b.name || new URL(url).hostname).trim();
+    // "Only watch these" (from the visual picker): saved with the site so every baseline batch follows it,
+    // even if the first check fails part-way or the server restarts.
+    const config = { ...(b.config ?? {}), ...(Array.isArray(b.watch_only) ? { watchOnly: b.watch_only.map(String).slice(0, 5000) } : {}) };
     const r = db()
       .prepare("INSERT INTO sites (name, url, adapter, config, interval_minutes, enabled, next_check_at, tags) VALUES (?, ?, ?, ?, ?, 1, ?, ?)")
-      .run(name, url, b.adapter, JSON.stringify(b.config ?? {}), interval, nowIso(), parseTags(b.tags).join(", "));
+      .run(name, url, b.adapter, JSON.stringify(config), interval, nowIso(), parseTags(b.tags).join(", "));
     const id = Number(r.lastInsertRowid);
-    // "Only watch these" (from the visual picker): applied once the baseline check has recorded the products.
-    const watchOnly: string[] | null = Array.isArray(b.watch_only) ? b.watch_only.map(String).slice(0, 5000) : null;
     // Picking only some products doesn't turn off watching new ones; only an explicit choice does.
     if (b.auto_watch_new === false) db().prepare("UPDATE sites SET auto_watch_new = 0 WHERE id = ?").run(id);
     // Run the first (baseline) check right away in the background, starting from what the preview already read.
-    void runCheck(id, takeRememberedContext(url)).then(() => {
-      if (!watchOnly) return;
-      const keep = new Set(watchOnly);
-      const rows = db().prepare("SELECT id, external_id FROM products WHERE site_id = ?").all(id) as Row[];
-      const set = db().prepare("UPDATE products SET watched = ? WHERE id = ?");
-      tx(db(), () => rows.forEach((p) => set.run(keep.has(p.external_id) ? 1 : 0, p.id)));
-    });
+    void runCheck(id, takeRememberedContext(url));
     reply.status(201);
     return getSite(id);
   });
@@ -342,7 +355,7 @@ export async function registerRoutes(app: FastifyInstance) {
   });
 
   app.delete<{ Params: { id: string } }>("/api/sites/:id", async (req) => {
-    db().prepare("DELETE FROM sites WHERE id = ?").run(Number(req.params.id));
+    deleteSites([Number(req.params.id)]);
     return { ok: true };
   });
 

@@ -146,6 +146,8 @@ export function applyProductScan(
 
     const newProductIds = new Map<number, ProductSnapshot>();
     // Baseline: everything starts watched (the user then picks). Later: follow the site's auto-watch setting.
+    // Picked in the visual picker: during the baseline only those start watched.
+    const watchOnly = !site.baseline_done && Array.isArray(site.config?.watchOnly) ? new Set(site.config.watchOnly.map(String)) : null;
     const watchNew = !site.baseline_done || site.auto_watch_new ? 1 : 0;
     for (const p of scan.products) {
       const k = idByExt.get(p.externalId);
@@ -153,7 +155,7 @@ export function applyProductScan(
       const tags = p.tags?.length ? p.tags.join(", ") : null;
       if (!k) {
         const r = insertProduct.run(site.id, p.externalId, p.title, p.url ?? null, p.image ?? null, p.currency ?? null, p.price,
-          p.compareAtPrice ?? null, b(p.available), p.quantity, variants, at, at, watchNew, p.productType ?? null, tags);
+          p.compareAtPrice ?? null, b(p.available), p.quantity, variants, at, at, watchOnly ? (watchOnly.has(p.externalId) ? 1 : 0) : watchNew, p.productType ?? null, tags);
         const id = Number(r.lastInsertRowid);
         idByExt.set(p.externalId, { id } as KnownProduct);
         insertState.run(id, at, p.price, b(p.available), p.quantity);

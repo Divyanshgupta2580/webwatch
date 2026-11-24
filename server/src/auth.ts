@@ -33,6 +33,20 @@ export function trustHops(hops: number): false | ((addr: string, i: number) => b
   return hops > 0 ? (_addr, i) => i < hops : false;
 }
 
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+export const isLoopback = (host: string) => LOOPBACK.has(host.toLowerCase());
+
+/**
+ * Without a password on localhost, refuse requests addressed to any other host name. This blocks DNS rebinding:
+ * a web page whose domain is switched to 127.0.0.1 could otherwise read the API (and channel secrets).
+ */
+export function registerHostCheck(app: FastifyInstance) {
+  app.addHook("onRequest", async (req, reply) => {
+    const host = (req.headers.host ?? "").replace(/:\d+$/, "");
+    if (!isLoopback(host)) return reply.status(403).send("Open WebWatch at http://localhost, or set WEBWATCH_PASSWORD.");
+  });
+}
+
 export function registerAuth(app: FastifyInstance, password: string, now: () => number = Date.now) {
   const want = digest(password);
   /** Wrong-password counts per client address; the window starts at the first failure. */
