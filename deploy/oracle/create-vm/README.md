@@ -1,8 +1,8 @@
 # Get a free Arm VM when Oracle says "Out of host capacity"
 
 Busy regions (Ashburn, Phoenix, Frankfurt and others) often have no free Arm capacity when you click **Create**.
-Capacity frees up through the day, so this script keeps asking for you. It tries every availability domain in your
-home region about once a minute, and stops as soon as it gets a VM. It also sets up the network with ports 22, 80
+Capacity frees up through the day, so this script keeps asking for you. It tries one availability domain of your
+home region at a time, about once a minute, and stops as soon as it gets a VM. It also sets up the network with ports 22, 80
 and 443 open, so you can skip step 2 of the [main guide](../README.md).
 
 It runs on your own PC with Node.js and uses Oracle's official SDK. Leave it running; it can take minutes or a few days.
@@ -46,7 +46,7 @@ The defaults are **1 OCPU and 6 GB**. Small VMs find a slot much sooner, and tha
 | --- | --- | --- |
 | `--ocpus` | `1` | 1–4 (Always Free allows 4 in total) |
 | `--memory` | `6` | GB, up to 24 in total |
-| `--interval` | `60` | Seconds between rounds (minimum 30). Going faster just gets you rate-limited. |
+| `--interval` | `60` | Seconds between attempts (minimum 30). Oracle rate-limits free accounts; if it says "too many requests", the script waits longer on its own. |
 | `--name` | `webwatch` | VM name. The script stops if a VM with this name already exists. |
 | `--ssh-key` | `~/.ssh/id_ed25519.pub` | Public key to put on the VM |
 | `--boot-gb` | `50` | Disk size, 47–200 GB |
