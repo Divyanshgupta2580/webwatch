@@ -51,8 +51,10 @@ const { values: opt } = parseArgs({
 
 const ocpus = Number(opt.ocpus);
 const memoryInGBs = Number(opt.memory);
-const intervalMs = Math.max(30, Number(opt.interval)) * 1000;
+const intervalSec = Number(opt.interval);
+const intervalMs = Math.max(30, intervalSec) * 1000;
 const bootGb = Number(opt["boot-gb"]);
+if (!Number.isFinite(intervalSec)) fail("--interval must be a number of seconds, e.g. --interval 60.");
 if (!(ocpus >= 1 && ocpus <= 4) || !(memoryInGBs >= 1 && memoryInGBs <= 24)) {
   fail("Always Free allows up to 4 OCPUs and 24 GB of memory in total. Try --ocpus 1 --memory 6.");
 }
@@ -195,17 +197,15 @@ async function ensureNetwork() {
 }
 
 /**
- * "capacity" = try again later; "throttled" = slow down; "network" = connection trouble, try again;
- * anything else is a real problem.
+ * "capacity" = try again later; "throttled" = slow down; "network" = the request never got an answer (the SDK throws a
+ * plain object with no statusCode for those, e.g. "fetch failed" or ECONNRESET), try again; anything else is a real problem.
  */
 function classify(e) {
   const msg = `${e?.message ?? e} ${e?.cause?.code ?? ""} ${e?.cause?.message ?? ""}`;
   if (/out of (host )?capacity/i.test(msg)) return "capacity";
+  if (typeof e?.statusCode !== "number" || e.statusCode < 0) return "network";
   if (e?.statusCode === 429 || /too ?many ?requests/i.test(msg)) return "throttled";
   if (e?.statusCode >= 500) return "capacity"; // Oracle reports capacity problems as 500 InternalError
-  if (/fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|network|timed? ?out/i.test(msg)) {
-    return "network";
-  }
   return "fatal";
 }
 
@@ -271,7 +271,7 @@ async function main() {
         }
         if (kind === "throttled") delay = Math.min(delay * 2, 15 * 60_000);
         else delay = Math.max(intervalMs, Math.round(delay * 0.8)); // ease back to the normal pace
-        const what = { capacity: "no capacity", throttled: "too many requests", network: "network hiccup" }[kind];
+        const what = { capacity: "no capacity", throttled: "too many requests", network: `network error (${e?.message ?? e})` }[kind];
         log(`Attempt ${attempt}, ${adName}: ${what}. Next try in ${Math.round(delay / 1000)}s.`);
       }
     }
@@ -282,8 +282,8 @@ async function main() {
           log(`A VM named "${opt.name}" now exists. Check Compute → Instances in the console. Stopping.`);
           return;
         }
-      } catch {
-        // a failed check is retried after the next pass
+      } catch (e) {
+        log(`Couldn't check for an existing VM (${e?.message ?? e}); will check again after the next pass.`);
       }
     }
     await sleep(delay);
