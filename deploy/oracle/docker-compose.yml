@@ -34,6 +34,17 @@ services:
       - caddy-data:/data      # certificates; kept so restarts don't request new ones
       - caddy-config:/config
 
+  # Keeps memory use above Oracle's 20% idle line so the free VM is never reclaimed. Uses no CPU.
+  keepalive:
+    image: node:24-alpine
+    container_name: webwatch-keepalive
+    restart: unless-stopped
+    command: ["node", "--expose-gc", "/keepalive.mjs"]
+    environment:
+      - KEEPALIVE_PERCENT=${KEEPALIVE_PERCENT:-25}
+    volumes:
+      - ./keepalive.mjs:/keepalive.mjs:ro
+
 volumes:
   caddy-data:
   caddy-config:

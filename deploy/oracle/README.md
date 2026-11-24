@@ -117,9 +117,15 @@ sudo docker compose down             # stop
 
 ## Things to know about the free tier
 
-- **Idle reclaim.** Oracle may stop Always Free VMs that stay almost idle (under 20% CPU, network *and* memory use) for
-  7 days. A light WebWatch can fall into that. To avoid it, upgrade the account to **Pay As You Go** (Billing → Upgrade).
-  Always Free resources stay free after upgrading. Set a budget alert of $1 so you'd hear about any charge.
+- **Idle reclaim is handled for you.** Oracle may stop Always Free VMs that stay almost idle (under 20% CPU, network
+  *and* memory use) for 7 days. Since all three must be low, keeping one of them up is enough. The `keepalive`
+  container keeps memory use at about 25% of the VM's RAM. It uses no CPU, holds only what WebWatch isn't already
+  using, and lets go as WebWatch needs more. Change the level with `KEEPALIVE_PERCENT` in `.env` (keep it above 20).
+  - Check it's working with `sudo docker compose logs keepalive`, or the instance's **Monitoring** tab in the console
+    (memory utilization should sit around 25%). That chart relies on the Oracle Cloud Agent's **Compute Instance
+    Monitoring** plugin, which is on by default. Leave it on.
+  - For extra safety you can also upgrade the account to **Pay As You Go** (Billing → Upgrade), which isn't subject to
+    idle reclaim. Always Free resources stay free after upgrading. Set a $1 budget alert so you'd hear about any charge.
 - **Keep within the free limits.** In total that's 4 Arm OCPUs, 24 GB RAM, and 200 GB of block storage. Don't add
   paid shapes or extra volumes.
 - **Your IP stays the same** while the VM exists. If you delete and recreate it, update your address (or DuckDNS) and
