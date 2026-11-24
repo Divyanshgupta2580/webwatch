@@ -1,0 +1,50 @@
+# WebWatch on a public cloud VM (e.g. Oracle Cloud Always Free), behind Caddy for automatic HTTPS.
+# Run from this folder:  docker compose up -d --build   (setup.sh does this for you)
+# Settings come from ./.env, which setup.sh writes (see .env.example).
+services:
+  webwatch:
+    build: ../..
+    container_name: webwatch
+    restart: unless-stopped
+    # Not published to the internet: only Caddy talks to it, over the private Docker network.
+    expose:
+      - "8000"
+    volumes:
+      - ../../data:/data
+    environment:
+      - TZ=${TZ:-UTC}
+      # Refuse to start without a password: this dashboard is reachable by anyone on the internet.
+      - WEBWATCH_PASSWORD=${WEBWATCH_PASSWORD:?Set WEBWATCH_PASSWORD in deploy/oracle/.env}
+      # Caddy is one proxy hop in front, so the lockout sees each visitor's real address.
+      - WEBWATCH_TRUST_PROXY=1
+
+  caddy:
+    image: caddy:2
+    container_name: webwatch-caddy
+    restart: unless-stopped
+    depends_on:
+      - webwatch
+    ports:
+      - "80:80"    # needed for the Let's Encrypt certificate check and the redirect to HTTPS
+      - "443:443"
+    environment:
+      - WEBWATCH_DOMAIN=${WEBWATCH_DOMAIN:?Set WEBWATCH_DOMAIN in deploy/oracle/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data      # certificates; kept so restarts don't request new ones
+      - caddy-config:/config
+
+  # Keeps memory use above Oracle's 20% idle line so the free VM is never reclaimed. Uses no CPU.
+  keepalive:
+    image: node:24-alpine
+    container_name: webwatch-keepalive
+    restart: unless-stopped
+    command: ["node", "--expose-gc", "/keepalive.mjs"]
+    environment:
+      - KEEPALIVE_PERCENT=${KEEPALIVE_PERCENT:-25}
+    volumes:
+      - ./keepalive.mjs:/keepalive.mjs:ro
+
+volumes:
+  caddy-data:
+  caddy-config:

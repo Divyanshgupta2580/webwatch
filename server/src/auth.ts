@@ -1,0 +1,68 @@
+/**
+ * Dashboard password (HTTP Basic auth; any username), safe to put on the public internet behind HTTPS:
+ * - the password is compared in constant time, so response timing can't leak it;
+ * - an address that sends too many wrong passwords is locked out for a while (429), so it can't be guessed.
+ */
+import { createHash, timingSafeEqual } from "node:crypto";
+import type { FastifyInstance } from "fastify";
+
+export const MAX_FAILURES = 10;
+export const LOCKOUT_MS = 15 * 60_000;
+
+const digest = (s: string) => createHash("sha256").update(s).digest();
+
+/**
+ * Served without a password. Browsers fetch the app manifest and its icons without credentials, and "Add to Home
+ * Screen" (which iPhone push needs) fails if they're refused. None of them hold user data.
+ */
+export const PUBLIC_PATHS = new Set(["/manifest.webmanifest", "/icon-256.png", "/favicon.svg"]);
+
+/** The password part of a Basic Authorization header, or null when there isn't one. */
+export function passwordFrom(header: string | undefined): string | null {
+  if (!header?.startsWith("Basic ")) return null;
+  const decoded = Buffer.from(header.slice(6), "base64").toString();
+  const i = decoded.indexOf(":");
+  return i < 0 ? null : decoded.slice(i + 1);
+}
+
+/**
+ * Trust only the nearest `hops` proxies (e.g. 1 = Caddy). The client address is then the X-Forwarded-For entry that
+ * our own proxy appended; anything a client wrote further left is ignored.
+ */
+export function trustHops(hops: number): false | ((addr: string, i: number) => boolean) {
+  return hops > 0 ? (_addr, i) => i < hops : false;
+}
+
+export function registerAuth(app: FastifyInstance, password: string, now: () => number = Date.now) {
+  const want = digest(password);
+  /** Wrong-password counts per client address; the window starts at the first failure. */
+  const failures = new Map<string, { count: number; since: number }>();
+
+  app.addHook("onRequest", async (req, reply) => {
+    if (req.method === "GET" && PUBLIC_PATHS.has(req.url)) return;
+    const t = now();
+    let f = failures.get(req.ip);
+    if (f && t - f.since >= LOCKOUT_MS) {
+      failures.delete(req.ip);
+      f = undefined;
+    }
+    if (f && f.count >= MAX_FAILURES) {
+      const wait = Math.ceil((f.since + LOCKOUT_MS - t) / 1000);
+      return reply.header("Retry-After", String(wait)).status(429).send("Too many wrong passwords. Try again later.");
+    }
+    const given = passwordFrom(req.headers.authorization);
+    if (given !== null && timingSafeEqual(digest(given), want)) {
+      failures.delete(req.ip);
+      return;
+    }
+    // A request without credentials is just the browser asking which login to show; only wrong passwords count.
+    if (given !== null) {
+      if (f) f.count++;
+      else {
+        if (failures.size > 10_000) failures.clear(); // bound memory if many addresses try
+        failures.set(req.ip, { count: 1, since: t });
+      }
+    }
+    return reply.header("WWW-Authenticate", 'Basic realm="WebWatch"').status(401).send("Authentication required");
+  });
+}
