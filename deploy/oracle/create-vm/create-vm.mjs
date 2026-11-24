@@ -43,8 +43,10 @@ const { values: opt } = parseArgs({
 
 const ocpus = Number(opt.ocpus);
 const memoryInGBs = Number(opt.memory);
-const intervalMs = Math.max(30, Number(opt.interval)) * 1000;
+const intervalSec = Number(opt.interval);
+const intervalMs = Math.max(30, intervalSec) * 1000;
 const bootGb = Number(opt["boot-gb"]);
+if (!Number.isFinite(intervalSec)) fail("--interval must be a number of seconds, e.g. --interval 60.");
 if (!(ocpus >= 1 && ocpus <= 4) || !(memoryInGBs >= 1 && memoryInGBs <= 24)) {
   fail("Always Free allows up to 4 OCPUs and 24 GB of memory in total. Try --ocpus 1 --memory 6.");
 }
@@ -186,10 +188,14 @@ async function ensureNetwork() {
   return subnet.id;
 }
 
-/** "capacity" = try again later; "throttled" = slow down; anything else is a real problem. */
+/**
+ * "capacity" = try again later; "throttled" = slow down; "network" = the request never got an answer (the SDK throws a
+ * plain object with no statusCode for those), try again later; anything else is a real problem.
+ */
 function classify(e) {
   const msg = String(e?.message ?? e);
   if (/out of (host )?capacity/i.test(msg)) return "capacity";
+  if (typeof e?.statusCode !== "number" || e.statusCode < 0) return "network";
   if (e?.statusCode === 429 || /too ?many ?requests/i.test(msg)) return "throttled";
   if (e?.statusCode >= 500) return "capacity"; // Oracle reports capacity problems as 500 InternalError
   return "fatal";
@@ -253,14 +259,21 @@ async function main() {
           fail(`Oracle refused the request (${e.statusCode ?? "?"} ${e.serviceCode ?? ""}): ${e.message}`);
         }
         if (kind === "throttled") delay = Math.min(delay * 2, 10 * 60_000);
-        log(`Round ${round}, ${ad.split(":").pop()}: ${kind === "throttled" ? "too many requests, slowing down" : "no capacity"}.`);
+        const why = { throttled: "too many requests, slowing down", network: `network error (${e?.message ?? e}), will retry` };
+        log(`Round ${round}, ${ad.split(":").pop()}: ${why[kind] ?? "no capacity"}.`);
       }
       await sleep(5_000);
     }
     // Before waiting, make sure a launch that reported an error didn't create a VM after all.
-    if (await existingInstance()) {
-      log(`A VM named "${opt.name}" now exists. Check the console. Stopping.`);
-      return;
+    try {
+      if (await existingInstance()) {
+        log(`A VM named "${opt.name}" now exists. Check the console. Stopping.`);
+        return;
+      }
+    } catch (e) {
+      const kind = classify(e);
+      if (kind === "fatal") throw e;
+      log(`Couldn't check for an existing VM (${e?.message ?? e}); will check again next round.`);
     }
     await sleep(delay);
     delay = Math.max(intervalMs, Math.round(delay * 0.9)); // ease back toward the normal pace after throttling
