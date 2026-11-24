@@ -2,9 +2,9 @@
 /**
  * Keeps asking Oracle Cloud for an Always Free Arm VM (VM.Standard.A1.Flex) until it gets one.
  *
- * Free Arm capacity in busy regions comes and goes, so the console often says "Out of host capacity". This tries
- * every availability domain in your home region, waits, and tries again, until a VM is created. Then it waits for the
- * VM to boot and prints its public IP.
+ * Free Arm capacity in busy regions comes and goes, so the console often says "Out of host capacity". This cycles
+ * through every combination of VM size (--sizes) and availability domain in your home region, one request at a time,
+ * until a VM is created. Smaller sizes fit into gaps more often. Then it waits for the VM to boot and prints its IP.
  *
  * Also sets up the network if you don't have one yet: a VCN with an internet gateway and a public subnet whose
  * firewall (security list) allows SSH (22), HTTP (80) and HTTPS (443).
@@ -13,7 +13,7 @@
  * reuses the network it made, and stops at once if a VM with the same name already exists.
  *
  *   npm install
- *   node create-vm.mjs [--ocpus 1] [--memory 6] [--interval 60] [--name webwatch] [--ssh-key ~/.ssh/id_ed25519.pub] [--config ~/.oci/config]
+ *   node create-vm.mjs [--sizes 2/12,1/6,1/4] [--micro] [--interval 45] [--name webwatch] [--ssh-key ~/.ssh/id_ed25519.pub] [--config ~/.oci/config]
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -31,15 +31,16 @@ for (const level of ["log", "warn", "info"]) {
   };
 }
 
-const SHAPE = "VM.Standard.A1.Flex";
+const ARM = "VM.Standard.A1.Flex";
+const MICRO = "VM.Standard.E2.1.Micro"; // free AMD VM: 1/8 OCPU, 1 GB RAM
 const VCN_NAME = "webwatch-vcn";
 const SUBNET_NAME = "webwatch-subnet";
 
 const { values: opt } = parseArgs({
   options: {
-    ocpus: { type: "string", default: "1" },
-    memory: { type: "string", default: "6" },
-    interval: { type: "string", default: "60" }, // seconds between attempts
+    sizes: { type: "string", default: "2/12,1/6,1/4" }, // Arm sizes to try, as OCPUs/GB
+    micro: { type: "boolean", default: false }, // also try the tiny free AMD VM (too small for the headless browser)
+    interval: { type: "string", default: "45" }, // seconds between attempts
     name: { type: "string", default: "webwatch" },
     "ssh-key": { type: "string", default: path.join(os.homedir(), ".ssh", "id_ed25519.pub") },
     "boot-gb": { type: "string", default: "50" },
@@ -49,15 +50,24 @@ const { values: opt } = parseArgs({
   },
 });
 
-const ocpus = Number(opt.ocpus);
-const memoryInGBs = Number(opt.memory);
 const intervalSec = Number(opt.interval);
 const intervalMs = Math.max(30, intervalSec) * 1000;
 const bootGb = Number(opt["boot-gb"]);
-if (!Number.isFinite(intervalSec)) fail("--interval must be a number of seconds, e.g. --interval 60.");
-if (!(ocpus >= 1 && ocpus <= 4) || !(memoryInGBs >= 1 && memoryInGBs <= 24)) {
-  fail("Always Free allows up to 4 OCPUs and 24 GB of memory in total. Try --ocpus 1 --memory 6.");
-}
+if (!Number.isFinite(intervalSec)) fail("--interval must be a number of seconds, e.g. --interval 45.");
+/** Arm sizes, in order of preference. */
+const sizes = opt.sizes
+  .split(",")
+  .map((x) => x.trim())
+  .filter(Boolean)
+  .map((x) => {
+    const [ocpus, memoryInGBs] = x.split("/").map(Number);
+    // Always Free: 4 OCPUs and 24 GB in total; Arm VMs need whole OCPUs and 1-64 GB per OCPU.
+    if (!(Number.isInteger(ocpus) && ocpus >= 1 && ocpus <= 4 && memoryInGBs >= ocpus && memoryInGBs <= 24)) {
+      fail(`Size "${x}" isn't allowed. Use OCPUs/GB, e.g. 1/6, with 1-4 whole OCPUs and up to 24 GB (at least 1 GB per OCPU).`);
+    }
+    return { ocpus, memoryInGBs };
+  });
+if (!sizes.length && !opt.micro) fail("Give at least one size with --sizes, e.g. --sizes 1/6");
 if (!(bootGb >= 47 && bootGb <= 200)) fail("--boot-gb must be between 47 and 200 (Always Free includes 200 GB in total).");
 
 const sshKeyPath = opt["ssh-key"].replace(/^~(?=$|[\\/])/, os.homedir());
@@ -97,17 +107,17 @@ async function existingInstance() {
   return items.find((i) => !["TERMINATED", "TERMINATING"].includes(i.lifecycleState));
 }
 
-async function findImage() {
+async function findImage(shape) {
   const { items } = await compute.listImages({
     compartmentId: tenancy,
     operatingSystem: "Canonical Ubuntu",
     operatingSystemVersion: "24.04",
-    shape: SHAPE,
+    shape,
     sortBy: core.requests.ListImagesRequest.SortBy.Timecreated,
     sortOrder: core.requests.ListImagesRequest.SortOrder.Desc,
   });
   const image = items.find((i) => !/minimal/i.test(i.displayName));
-  if (!image) fail("Couldn't find an Ubuntu 24.04 Arm image in this region.");
+  if (!image) fail(`Couldn't find an Ubuntu 24.04 image for ${shape} in this region.`);
   return image;
 }
 
@@ -232,32 +242,57 @@ async function main() {
   }
   const region = provider.getRegion().regionId;
   const ads = (await idc.listAvailabilityDomains({ compartmentId: tenancy })).items.map((a) => a.name);
-  const image = await findImage();
   const subnetId = await ensureNetwork();
 
-  log(`Region ${region}, ${ads.length} availability domain(s). Image: ${image.displayName}`);
-  log(`Asking for ${SHAPE} with ${ocpus} OCPU / ${memoryInGBs} GB every ${intervalMs / 1000}s until it works. Ctrl+C to stop.`);
+  // Only ask each domain for shapes it actually offers; asking for one it doesn't is an error, not "no capacity".
+  const wanted = [...(sizes.length ? [ARM] : []), ...(opt.micro ? [MICRO] : [])];
+  const offered = new Map();
+  for (const ad of ads) {
+    const shapes = new Set();
+    let page;
+    do {
+      const r = await compute.listShapes({ compartmentId: tenancy, availabilityDomain: ad, page });
+      for (const sh of r.items) shapes.add(sh.shape);
+      page = r.opcNextPage;
+    } while (page);
+    offered.set(ad, shapes);
+  }
+  const images = {};
+  for (const shape of wanted) if (ads.some((ad) => offered.get(ad).has(shape))) images[shape] = await findImage(shape);
 
-  // One availability domain per attempt, in turn: Oracle allows free accounts only a few launch requests a minute.
+  // Every combination, preferred size first; the domain changes fastest so back-to-back requests hit different hardware.
+  const combos = [
+    ...sizes.flatMap((size) => ads.filter((ad) => offered.get(ad).has(ARM)).map((ad) => ({ ad, shape: ARM, ...size }))),
+    ...(opt.micro ? ads.filter((ad) => offered.get(ad).has(MICRO)).map((ad) => ({ ad, shape: MICRO })) : []),
+  ];
+  if (!combos.length) fail("None of your availability domains offer the shapes asked for.");
+  const label = (c) =>
+    `${c.shape === MICRO ? "AMD micro (1 GB)" : `Arm ${c.ocpus} OCPU / ${c.memoryInGBs} GB`} in ${c.ad.split(":").pop()}`;
+
+  log(`Region ${region}, ${ads.length} availability domain(s). Image: ${Object.values(images).map((i) => i.displayName).join(", ")}`);
+  log(`Trying ${combos.length} combinations, one every ${intervalMs / 1000}s (each comes round every ~${Math.round((combos.length * intervalMs) / 60_000)} min):`);
+  for (const c of combos) log(`  - ${label(c)}`);
+  log("Ctrl+C to stop.");
+
+  // One request per attempt: Oracle allows free accounts only a few launch requests a minute.
   let delay = intervalMs;
   for (let attempt = 1; ; attempt++) {
-    const ad = ads[(attempt - 1) % ads.length];
-    const adName = ad.split(":").pop();
+    const c = combos[(attempt - 1) % combos.length];
     {
       try {
         const { instance } = await compute.launchInstance({
           launchInstanceDetails: {
             compartmentId: tenancy,
-            availabilityDomain: ad,
+            availabilityDomain: c.ad,
             displayName: opt.name,
-            shape: SHAPE,
-            shapeConfig: { ocpus, memoryInGBs },
-            sourceDetails: { sourceType: "image", imageId: image.id, bootVolumeSizeInGBs: bootGb },
+            shape: c.shape,
+            ...(c.shape === ARM ? { shapeConfig: { ocpus: c.ocpus, memoryInGBs: c.memoryInGBs } } : {}),
+            sourceDetails: { sourceType: "image", imageId: images[c.shape].id, bootVolumeSizeInGBs: bootGb },
             createVnicDetails: { subnetId, assignPublicIp: true },
             metadata: { ssh_authorized_keys: sshKey },
           },
         });
-        log(`Got one in ${adName} on attempt ${attempt}.`);
+        log(`Got one: ${label(c)}, on attempt ${attempt}.`);
         const ip = await waitForIp(instance.id);
         console.log(`\n✅ Your VM "${opt.name}" is running${ip ? ` at ${ip}` : ""}.`);
         if (ip) console.log(`   Connect with:  ssh -i "${sshKeyPath.replace(/\.pub$/, "")}" ubuntu@${ip}`);
@@ -272,18 +307,19 @@ async function main() {
         if (kind === "throttled") delay = Math.min(delay * 2, 15 * 60_000);
         else delay = Math.max(intervalMs, Math.round(delay * 0.8)); // ease back to the normal pace
         const what = { capacity: "no capacity", throttled: "too many requests", network: `network error (${e?.message ?? e})` }[kind];
-        log(`Attempt ${attempt}, ${adName}: ${what}. Next try in ${Math.round(delay / 1000)}s.`);
+        log(`Attempt ${attempt}, ${label(c)}: ${what}. Next try in ${Math.round(delay / 1000)}s.`);
       }
     }
-    // After each pass over the domains, make sure a launch that reported an error didn't create a VM after all.
-    if (attempt % ads.length === 0) {
+    // After every few attempts (as often as before sizes were added), make sure a launch that reported an error didn't
+    // create a VM after all; otherwise a later launch could make a second VM that eats the free allowance.
+    if (attempt % ads.length === 0 || attempt % combos.length === 0) {
       try {
         if (await existingInstance()) {
           log(`A VM named "${opt.name}" now exists. Check Compute → Instances in the console. Stopping.`);
           return;
         }
       } catch (e) {
-        log(`Couldn't check for an existing VM (${e?.message ?? e}); will check again after the next pass.`);
+        log(`Couldn't check for an existing VM (${e?.message ?? e}); will check again shortly.`);
       }
     }
     await sleep(delay);

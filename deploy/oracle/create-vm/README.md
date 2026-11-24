@@ -1,8 +1,8 @@
 # Get a free Arm VM when Oracle says "Out of host capacity"
 
 Busy regions (Ashburn, Phoenix, Frankfurt and others) often have no free Arm capacity when you click **Create**.
-Capacity frees up through the day, so this script keeps asking for you. It tries one availability domain of your
-home region at a time, about once a minute, and stops as soon as it gets a VM. It also sets up the network with ports 22, 80
+Capacity frees up through the day, so this script keeps asking for you. It cycles through every combination of VM
+size and availability domain in your home region, one request every 45 seconds, and stops as soon as it gets a VM. It also sets up the network with ports 22, 80
 and 443 open, so you can skip step 2 of the [main guide](../README.md).
 
 It runs on your own PC with Node.js and uses Oracle's official SDK. Leave it running; it can take minutes or a few days.
@@ -40,13 +40,15 @@ npm install
 node create-vm.mjs
 ```
 
-The defaults are **1 OCPU and 6 GB**. Small VMs find a slot much sooner, and that's plenty for WebWatch. Options:
+By default it tries Arm VMs of **2 OCPU / 12 GB**, **1 / 6** and **1 / 4**, in every availability domain, which makes
+9 combinations in a three-domain region. Smaller VMs find a slot sooner, and all three are enough for WebWatch. It
+only asks each domain for shapes that domain offers. Options:
 
 | Option | Default | |
 | --- | --- | --- |
-| `--ocpus` | `1` | 1–4 (Always Free allows 4 in total) |
-| `--memory` | `6` | GB, up to 24 in total |
-| `--interval` | `60` | Seconds between attempts (minimum 30). Oracle rate-limits free accounts; if it says "too many requests", the script waits longer on its own. |
+| `--sizes` | `2/12,1/6,1/4` | Arm sizes to try, as OCPUs/GB, most wanted first. Always Free allows 4 OCPUs and 24 GB in total. |
+| `--micro` | off | Also try the free AMD `VM.Standard.E2.1.Micro` (1 GB RAM). It's usually available, but too small for WebWatch's headless browser. |
+| `--interval` | `45` | Seconds between attempts (minimum 30). Oracle rate-limits free accounts; if it says "too many requests", the script waits longer on its own. |
 | `--name` | `webwatch` | VM name. The script stops if a VM with this name already exists. |
 | `--ssh-key` | `~/.ssh/id_ed25519.pub` | Public key to put on the VM |
 | `--boot-gb` | `50` | Disk size, 47–200 GB |
