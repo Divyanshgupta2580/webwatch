@@ -66,6 +66,8 @@ docker compose up -d --build     # dashboard on http://<that-machine>:8000
 
 Data lives in `./data` (SQLite database and snapshots). Back it up by copying that folder, or use **Settings → Export settings**.
 
+**No always-on machine?** Oracle Cloud's Always Free tier gives you a free Arm VM that runs WebWatch around the clock, with HTTPS and a password. See [deploy/oracle/README.md](deploy/oracle/README.md).
+
 To start it automatically with Windows instead, put a shortcut to `start-webwatch.bat` in `shell:startup` (press Win+R and type `shell:startup`).
 
 > **Security:** WebWatch listens only on `localhost` unless you set `WEBWATCH_HOST=0.0.0.0` (Docker does this). If other people can reach it, set `WEBWATCH_PASSWORD`.
@@ -77,7 +79,8 @@ To start it automatically with Windows instead, put a shortcut to `start-webwatc
 | `WEBWATCH_PORT` | `8000` | HTTP port |
 | `WEBWATCH_HOST` | `127.0.0.1` | Bind address (`0.0.0.0` to allow other devices) |
 | `WEBWATCH_DATA_DIR` | `./data` | Database and snapshots folder |
-| `WEBWATCH_PASSWORD` | *(none)* | Turns on a password prompt for the dashboard |
+| `WEBWATCH_PASSWORD` | *(none)* | Turns on a password prompt for the dashboard (10 wrong tries locks an address out for 15 minutes) |
+| `WEBWATCH_TRUST_PROXY` | `0` | Number of reverse proxies in front of WebWatch (e.g. `1` behind Caddy or nginx), so it sees visitors' real addresses |
 
 Everything else (intervals, politeness delay, robots.txt, retention, screenshots) is in the dashboard under **Settings**.
 

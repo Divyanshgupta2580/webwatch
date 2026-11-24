@@ -16,6 +16,11 @@ export const config = {
   webDist: path.join(ROOT_DIR, "web", "dist"),
   /** Optional dashboard password (required if you expose WebWatch beyond localhost). */
   password: process.env.WEBWATCH_PASSWORD ?? "",
+  /**
+   * Number of reverse proxies in front of WebWatch (e.g. 1 behind Caddy), so the real client address is read
+   * from X-Forwarded-For for the wrong-password lockout. 0 (default) = connected directly.
+   */
+  trustProxy: Math.max(0, Number(process.env.WEBWATCH_TRUST_PROXY ?? 0) || 0),
   /** Set to "0" to disable the background scheduler (useful for tests). */
   scheduler: process.env.WEBWATCH_SCHEDULER !== "0",
 };

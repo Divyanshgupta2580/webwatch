@@ -3,23 +3,21 @@ import path from "node:path";
 import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import { config, paths } from "./config.js";
+import { registerAuth, trustHops } from "./auth.js";
 import { registerRoutes } from "./api/routes.js";
 import { registerPickerRoutes } from "./api/picker.js";
 import { registerCategoryRoutes } from "./api/categories.js";
 
 export async function buildApp() {
-  const app = Fastify({ logger: { level: "warn" }, bodyLimit: 5 * 1024 * 1024 });
+  const app = Fastify({
+    logger: { level: "warn" },
+    bodyLimit: 5 * 1024 * 1024,
+    // A hop count (not `true`), so a client can't fake its address by sending its own X-Forwarded-For.
+    trustProxy: trustHops(config.trustProxy),
+  });
 
-  // Optional password (HTTP Basic auth; any username) — set WEBWATCH_PASSWORD before exposing to a network.
-  if (config.password) {
-    app.addHook("onRequest", async (req, reply) => {
-      const h = req.headers.authorization ?? "";
-      const pass = h.startsWith("Basic ") ? Buffer.from(h.slice(6), "base64").toString().split(":").slice(1).join(":") : "";
-      if (pass !== config.password) {
-        reply.header("WWW-Authenticate", 'Basic realm="WebWatch"').status(401).send("Authentication required");
-      }
-    });
-  }
+  // Optional password — set WEBWATCH_PASSWORD before exposing to a network.
+  if (config.password) registerAuth(app, config.password);
 
   await registerRoutes(app);
   await registerPickerRoutes(app);
