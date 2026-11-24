@@ -310,15 +310,16 @@ async function main() {
         log(`Attempt ${attempt}, ${label(c)}: ${what}. Next try in ${Math.round(delay / 1000)}s.`);
       }
     }
-    // After each pass over the domains, make sure a launch that reported an error didn't create a VM after all.
-    if (attempt % combos.length === 0) {
+    // After every few attempts (as often as before sizes were added), make sure a launch that reported an error didn't
+    // create a VM after all; otherwise a later launch could make a second VM that eats the free allowance.
+    if (attempt % ads.length === 0 || attempt % combos.length === 0) {
       try {
         if (await existingInstance()) {
           log(`A VM named "${opt.name}" now exists. Check Compute → Instances in the console. Stopping.`);
           return;
         }
       } catch (e) {
-        log(`Couldn't check for an existing VM (${e?.message ?? e}); will check again after the next pass.`);
+        log(`Couldn't check for an existing VM (${e?.message ?? e}); will check again shortly.`);
       }
     }
     await sleep(delay);
