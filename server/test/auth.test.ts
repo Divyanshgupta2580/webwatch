@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { describe, expect, it } from "vitest";
-import { LOCKOUT_MS, MAX_FAILURES, passwordFrom, registerAuth, trustHops } from "../src/auth.js";
+import { LOCKOUT_MS, MAX_FAILURES, passwordFrom, registerAuth, registerHostCheck, trustHops } from "../src/auth.js";
 
 const basic = (user: string, pass: string) => "Basic " + Buffer.from(`${user}:${pass}`).toString("base64");
 
@@ -62,5 +62,19 @@ describe("dashboard password", () => {
     for (let i = 0; i < MAX_FAILURES; i++) await from("203.0.113.9", "guess");
     expect((await from("203.0.113.9", "s3cret:with colon")).statusCode).toBe(429);
     expect((await from("198.51.100.4", "s3cret:with colon")).statusCode).toBe(200);
+  });
+});
+
+describe("no password on localhost", () => {
+  it("refuses other host names, so a DNS-rebinding page can't read the API", async () => {
+    const app = Fastify();
+    registerHostCheck(app);
+    app.get("/api/x", async () => ({ ok: true }));
+    const status = (host: string) => app.inject({ url: "/api/x", headers: { host } }).then((r) => r.statusCode);
+    expect(await status("localhost:8000")).toBe(200);
+    expect(await status("127.0.0.1:8000")).toBe(200);
+    expect(await status("[::1]:8000")).toBe(200);
+    expect(await status("evil.example:8000")).toBe(403);
+    expect(await status("localhost.evil.example")).toBe(403);
   });
 });

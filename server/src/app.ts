@@ -3,7 +3,7 @@ import path from "node:path";
 import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import { config, paths } from "./config.js";
-import { registerAuth, trustHops } from "./auth.js";
+import { isLoopback, registerAuth, registerHostCheck, trustHops } from "./auth.js";
 import { registerRoutes } from "./api/routes.js";
 import { registerPickerRoutes } from "./api/picker.js";
 import { registerCategoryRoutes } from "./api/categories.js";
@@ -18,6 +18,7 @@ export async function buildApp() {
 
   // Optional password — set WEBWATCH_PASSWORD before exposing to a network.
   if (config.password) registerAuth(app, config.password);
+  else if (isLoopback(config.host)) registerHostCheck(app);
 
   await registerRoutes(app);
   await registerPickerRoutes(app);

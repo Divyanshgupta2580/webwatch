@@ -31,7 +31,11 @@ export async function getBrowser(): Promise<Browser> {
   }
   if (!browserPromise) {
     const { chromium } = await import("playwright");
-    browserPromise = chromium.launch({ headless: true });
+    // Forget a failed launch so the next check tries again instead of failing until restart.
+    browserPromise = chromium.launch({ headless: true }).catch((e) => {
+      browserPromise = null;
+      throw e;
+    });
   }
   // Close the browser after 2 idle minutes to save memory (unless something holds it open).
   scheduleIdleClose();

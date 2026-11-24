@@ -70,7 +70,7 @@ Data lives in `./data` (SQLite database and snapshots). Back it up by copying th
 
 To start it automatically with Windows instead, put a shortcut to `start-webwatch.bat` in `shell:startup` (press Win+R and type `shell:startup`).
 
-> **Security:** WebWatch listens only on `localhost` unless you set `WEBWATCH_HOST=0.0.0.0` (Docker does this). If other people can reach it, set `WEBWATCH_PASSWORD`.
+> **Security:** WebWatch listens only on `localhost` unless you set `WEBWATCH_HOST=0.0.0.0` (Docker does this). If other people can reach it, set `WEBWATCH_PASSWORD`. Without a password on `localhost`, open it as `http://localhost:8000` or `http://127.0.0.1:8000`; other host names are refused so web pages can't reach it.
 
 ## Configuration
 

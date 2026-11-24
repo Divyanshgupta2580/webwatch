@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openDb, setDb, Row, getDb } from "../src/db/index.js";
 import { updateSettings } from "../src/settings.js";
 import { buildApp } from "../src/app.js";
+import { applyProductScan } from "../src/engine/checker.js";
+import { getSite } from "../src/engine/sites.js";
 
 process.env.WEBWATCH_QUIET = "1";
 
@@ -260,5 +262,44 @@ describe("backup", () => {
     expect(exp.sites).toHaveLength(4);
     const imp = await api("POST", "/api/import", exp);
     expect(imp.body).toMatchObject({ ok: true, sites: 4, channels: 1 });
+  });
+});
+
+describe("deleting sites", () => {
+  it("turns off a channel whose rules were only for the deleted site, instead of sending it everything", async () => {
+    const d = getDb();
+    const site = (n: string) =>
+      Number(d.prepare("INSERT INTO sites (name, url, adapter, config, enabled) VALUES (?, ?, 'page', '{}', 0)").run(n, `${base}/${n}`).lastInsertRowid);
+    const [gone, kept] = [site("gone"), site("kept")];
+    const channel = async (siteIds: number[]) => {
+      const { body } = await api("POST", "/api/channels", { type: "webhook", config: { url: `${base}/hook` } });
+      for (const id of siteIds) await api("POST", `/api/channels/${body.id}/rules`, { site_id: id });
+      return body.id as number;
+    };
+    const onlyGone = await channel([gone]);
+    const both = await channel([gone, kept]);
+    await api("DELETE", `/api/sites/${gone}`);
+    const enabled = (id: number) => (d.prepare("SELECT enabled FROM notification_channels WHERE id = ?").get(id) as Row).enabled;
+    expect(enabled(onlyGone)).toBe(0);
+    expect(enabled(both)).toBe(1);
+    await api("POST", "/api/sites/bulk-action", { ids: [kept], action: "delete" });
+    expect(enabled(both)).toBe(0);
+    for (const id of [onlyGone, both]) await api("DELETE", `/api/channels/${id}`);
+  });
+});
+
+describe("picked products during the first check", () => {
+  it("follows the saved choice in every batch, so a check that stops part-way doesn't watch everything", () => {
+    const d = getDb();
+    const id = Number(
+      d.prepare("INSERT INTO sites (name, url, adapter, config, enabled) VALUES ('p', ?, 'shopify', ?, 0)")
+        .run(`${base}/?batches`, JSON.stringify({ watchOnly: ["70"] })).lastInsertRowid,
+    );
+    const snap = (n: number) => ({ externalId: String(n), title: `P${n}`, price: 1, available: true, quantity: null });
+    applyProductScan(getSite(id)!, { products: [snap(70)], complete: false });
+    applyProductScan(getSite(id)!, { products: [snap(71)], complete: false }); // a later batch, e.g. after a failed first try
+    const watched = d.prepare("SELECT external_id, watched FROM products WHERE site_id = ? ORDER BY external_id").all(id);
+    expect(watched).toEqual([{ external_id: "70", watched: 1 }, { external_id: "71", watched: 0 }]);
+    d.prepare("DELETE FROM sites WHERE id = ?").run(id);
   });
 });
