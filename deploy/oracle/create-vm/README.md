@@ -42,13 +42,18 @@ node create-vm.mjs
 
 By default it tries Arm VMs of **2 OCPU / 12 GB**, **1 / 6** and **1 / 4**, in every availability domain, which makes
 9 combinations in a three-domain region. Smaller VMs find a slot sooner, and all three are enough for WebWatch. It
-only asks each domain for shapes that domain offers. Options:
+only asks each domain for shapes that domain offers.
+
+If 3 full passes find nothing, it narrows down to the options with the best chance: the smallest size (**1 / 4**) in
+every domain, plus the AMD micro VM if you added `--micro`. Each of those then comes round about every 2 minutes
+instead of every 7. Options:
 
 | Option | Default | |
 | --- | --- | --- |
 | `--sizes` | `2/12,1/6,1/4` | Arm sizes to try, as OCPUs/GB, most wanted first. Always Free allows 4 OCPUs and 24 GB in total. |
 | `--micro` | off | Also try the free AMD `VM.Standard.E2.1.Micro` (1 GB RAM). It's usually available, but too small for WebWatch's headless browser. |
 | `--interval` | `45` | Seconds between attempts (minimum 30). Oracle rate-limits free accounts; if it says "too many requests", the script waits longer on its own. |
+| `--narrow-after` | `3` | Full passes with no luck before trying only the likeliest options. `0` keeps trying every combination. |
 | `--name` | `webwatch` | VM name. The script stops if a VM with this name already exists. |
 | `--ssh-key` | `~/.ssh/id_ed25519.pub` | Public key to put on the VM |
 | `--boot-gb` | `50` | Disk size, 47–200 GB |
