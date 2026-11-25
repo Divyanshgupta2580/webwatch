@@ -706,8 +706,14 @@ export async function registerRoutes(app: FastifyInstance) {
           new Date(Date.now() + sites * 15_000).toISOString(), parseTags(s.tags).join(", "), s.auto_watch_new === false ? 0 : 1);
         sites++;
       }
+      // Same type and settings = the same destination: importing it twice would send every alert twice.
+      const channelKey = (type: string, config: unknown) => `${type} ${JSON.stringify(config ?? {})}`;
+      const haveChannels = new Set(
+        (d.prepare("SELECT type, config FROM notification_channels").all() as Row[]).map((c) => channelKey(c.type, parseJson(c.config, {}))),
+      );
       for (const c of data.channels ?? []) {
-        if (!channelTypes.some((t) => t.id === c.type)) continue;
+        if (!channelTypes.some((t) => t.id === c.type) || haveChannels.has(channelKey(c.type, c.config))) continue;
+        haveChannels.add(channelKey(c.type, c.config));
         const r = d.prepare("INSERT INTO notification_channels (name, type, config, enabled, digest_minutes) VALUES (?, ?, ?, ?, ?)").run(
           c.name, c.type, JSON.stringify(c.config ?? {}), c.enabled ? 1 : 0, Number(c.digest_minutes) || 0);
         for (const rule of c.rules ?? []) {

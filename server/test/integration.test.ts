@@ -263,10 +263,12 @@ describe("backup", () => {
   it("exports and re-imports configuration", async () => {
     const exp = (await api("GET", "/api/export")).body;
     expect(exp.sites).toHaveLength(4);
-    // Same backup again: every site already exists, so none is added twice. A new one gets at least the minimum interval.
+    // Same backup again: every site and channel already exists, so none is added twice. A new site gets at least the minimum interval.
     exp.sites.push({ ...exp.sites[0], url: `${base}/fresh`, interval_minutes: 0.1 });
+    exp.channels.push({ ...exp.channels[0], config: { url: `${base}/other-hook` } });
     const imp = await api("POST", "/api/import", exp);
-    expect(imp.body).toMatchObject({ ok: true, sites: 1, channels: 1 });
+    expect(imp.body).toMatchObject({ ok: true, sites: 1, channels: 1 }); // only the new site and the new channel
+    expect((getDb().prepare("SELECT COUNT(*) c FROM notification_channels WHERE config LIKE '%other-hook%'").get() as Row).c).toBe(1);
     const fresh = getDb().prepare("SELECT interval_minutes FROM sites WHERE url = ?").get(`${base}/fresh`) as Row;
     expect(fresh.interval_minutes).toBe(5);
     getDb().prepare("DELETE FROM sites WHERE url = ?").run(`${base}/fresh`);
