@@ -40,13 +40,13 @@ export async function tick() {
   const s = getSettings();
   const free = s.maxConcurrentChecks - active.size;
   if (free > 0) {
-    // Look further ahead than `free` so sites sharing a busy host don't block others.
+    // All due sites, not just the first few: many due sites on one busy store must not hide the other stores.
     const due = getDb()
       .prepare(
         `SELECT id, url FROM sites WHERE enabled = 1 AND (next_check_at IS NULL OR next_check_at <= ?)
-         ORDER BY COALESCE(next_check_at, '') LIMIT ?`,
+         ORDER BY COALESCE(next_check_at, '')`,
       )
-      .all(nowIso(), free * 10 + 20) as { id: number; url: string }[];
+      .all(nowIso()) as { id: number; url: string }[];
     for (const { id, host } of pickDue(due, free, busyHosts, isRunning)) {
       busyHosts.add(host);
       const p = runCheck(id)

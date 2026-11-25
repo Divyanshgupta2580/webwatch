@@ -4,6 +4,7 @@ import { getDb, Row } from "../db/index.js";
 import { detectAdapter, liveContext } from "../adapters/index.js";
 import { getSettings } from "../settings.js";
 import { log } from "../log.js";
+import { parseTags } from "../notify/dispatcher.js";
 
 export interface BulkItem {
   url: string;
@@ -32,11 +33,7 @@ export function startBulkAdd(urls: string[], intervalMinutes: number, tags: stri
   setTimeout(() => bulkJobs.delete(id), 3600_000).unref();
 
   const interval = Math.max(getSettings().minIntervalMinutes, intervalMinutes);
-  const cleanTags = tags
-    .split(",")
-    .map((t) => t.trim().toLowerCase())
-    .filter(Boolean)
-    .join(", ");
+  const cleanTags = parseTags(tags).join(", ");
   let next = 0;
   let added = 0;
 

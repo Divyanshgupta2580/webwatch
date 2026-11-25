@@ -89,14 +89,13 @@ export async function dispatch(eventIds: number[]) {
       const rules = loadRules(ch.id);
       const matched = rules.length ? events.filter((e) => rules.some((r) => ruleMatches(r, e))) : events;
       if (!matched.length) return;
-      if (Number(ch.digest_minutes) > 0) {
-        // Digest channel: queue now, send everything together later (see flushDigests).
+      // Digest channel: queue now, send everything together later. Instant channel: queue only if sending failed,
+      // so flushDigests retries it instead of the alert being lost.
+      if (Number(ch.digest_minutes) > 0 || !(await sendTo(ch, matched))) {
         const q = db.prepare("INSERT INTO notification_queue (channel_id, event_id, queued_at) VALUES (?, ?, ?)");
         const at = nowIso();
         for (const e of matched) q.run(ch.id, e.id, at);
-        return;
       }
-      await sendTo(ch, matched);
     }),
   );
 }
@@ -117,7 +116,7 @@ async function sendTo(ch: Row, events: NotifyEvent[]): Promise<boolean> {
 const lastFlushAttempt = new Map<number, number>();
 
 /**
- * Send queued digests whose oldest change has waited `digest_minutes`.
+ * Send queued digests whose oldest change has waited `digest_minutes` (instant channels: failed sends, right away).
  * Failed sends stay queued and are retried at most every 5 minutes.
  */
 export async function flushDigests(now = Date.now()) {
@@ -125,7 +124,7 @@ export async function flushDigests(now = Date.now()) {
   const due = db
     .prepare(
       `SELECT c.*, MIN(q.queued_at) AS oldest FROM notification_channels c JOIN notification_queue q ON q.channel_id = c.id
-       WHERE c.enabled = 1 AND c.digest_minutes > 0 GROUP BY c.id`,
+       WHERE c.enabled = 1 GROUP BY c.id`,
     )
     .all() as Row[];
   for (const ch of due) {
