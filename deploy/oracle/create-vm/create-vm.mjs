@@ -325,14 +325,14 @@ async function main() {
         log(`Attempt ${attempt}, ${label(c)}: ${what}. Next try in ${Math.round(delay / 1000)}s.`);
       }
     }
-    // After every few attempts (as often as before sizes were added), make sure a launch that reported an error didn't
-    // create a VM after all; otherwise a later launch could make a second VM that eats the free allowance.
     pos++;
     const passDone = pos === active.length;
     if (passDone) {
       pos = 0;
       passes++;
     }
+    // After every few attempts and at the end of each pass, make sure a launch that reported an error didn't create a
+    // VM after all; otherwise a later launch could make a second VM that eats the free allowance.
     if (attempt % ads.length === 0 || passDone) {
       try {
         if (await existingInstance()) {
