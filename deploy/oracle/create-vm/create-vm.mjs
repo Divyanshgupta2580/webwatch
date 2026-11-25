@@ -4,7 +4,9 @@
  *
  * Free Arm capacity in busy regions comes and goes, so the console often says "Out of host capacity". This cycles
  * through every combination of VM size (--sizes) and availability domain in your home region, one request at a time,
- * until a VM is created. Smaller sizes fit into gaps more often. Then it waits for the VM to boot and prints its IP.
+ * until a VM is created. Smaller sizes fit into gaps more often, so after a few full passes (--narrow-after) it only
+ * tries the smallest size, in every domain, and each of those comes round more often. Then it waits for the VM to boot
+ * and prints its IP.
  *
  * Also sets up the network if you don't have one yet: a VCN with an internet gateway and a public subnet whose
  * firewall (security list) allows SSH (22), HTTP (80) and HTTPS (443).
@@ -13,7 +15,7 @@
  * reuses the network it made, and stops at once if a VM with the same name already exists.
  *
  *   npm install
- *   node create-vm.mjs [--sizes 2/12,1/6,1/4] [--micro] [--interval 45] [--name webwatch] [--ssh-key ~/.ssh/id_ed25519.pub] [--config ~/.oci/config]
+ *   node create-vm.mjs [--sizes 2/12,1/6,1/4] [--micro] [--interval 45] [--narrow-after 3] [--name webwatch] [--ssh-key ~/.ssh/id_ed25519.pub] [--config ~/.oci/config]
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -41,6 +43,7 @@ const { values: opt } = parseArgs({
     sizes: { type: "string", default: "2/12,1/6,1/4" }, // Arm sizes to try, as OCPUs/GB
     micro: { type: "boolean", default: false }, // also try the tiny free AMD VM (too small for the headless browser)
     interval: { type: "string", default: "45" }, // seconds between attempts
+    "narrow-after": { type: "string", default: "3" }, // full passes before trying only the likeliest combinations (0 = never)
     name: { type: "string", default: "webwatch" },
     "ssh-key": { type: "string", default: path.join(os.homedir(), ".ssh", "id_ed25519.pub") },
     "boot-gb": { type: "string", default: "50" },
@@ -54,6 +57,8 @@ const intervalSec = Number(opt.interval);
 const intervalMs = Math.max(30, intervalSec) * 1000;
 const bootGb = Number(opt["boot-gb"]);
 if (!Number.isFinite(intervalSec)) fail("--interval must be a number of seconds, e.g. --interval 45.");
+const narrowAfter = Number(opt["narrow-after"]);
+if (!(Number.isInteger(narrowAfter) && narrowAfter >= 0)) fail("--narrow-after must be a whole number of passes, e.g. 3 (0 = never).");
 /** Arm sizes, in order of preference. */
 const sizes = opt.sizes
   .split(",")
@@ -274,10 +279,20 @@ async function main() {
   for (const c of combos) log(`  - ${label(c)}`);
   log("Ctrl+C to stop.");
 
+  // The likeliest to be free: the smallest Arm size (it fits into the most gaps) in every domain, plus the micro VM if
+  // asked for. After a few full passes with nothing, only these are tried, so each comes round much more often.
+  const smallest = sizes.reduce((a, b) => (b.ocpus < a.ocpus || (b.ocpus === a.ocpus && b.memoryInGBs < a.memoryInGBs) ? b : a), sizes[0]);
+  const likeliest = combos.filter(
+    (c) => c.shape === MICRO || (c.ocpus === smallest.ocpus && c.memoryInGBs === smallest.memoryInGBs),
+  );
+
   // One request per attempt: Oracle allows free accounts only a few launch requests a minute.
   let delay = intervalMs;
+  let active = combos;
+  let pos = 0;
+  let passes = 0;
   for (let attempt = 1; ; attempt++) {
-    const c = combos[(attempt - 1) % combos.length];
+    const c = active[pos];
     {
       try {
         const { instance } = await compute.launchInstance({
@@ -310,9 +325,15 @@ async function main() {
         log(`Attempt ${attempt}, ${label(c)}: ${what}. Next try in ${Math.round(delay / 1000)}s.`);
       }
     }
-    // After every few attempts (as often as before sizes were added), make sure a launch that reported an error didn't
-    // create a VM after all; otherwise a later launch could make a second VM that eats the free allowance.
-    if (attempt % ads.length === 0 || attempt % combos.length === 0) {
+    pos++;
+    const passDone = pos === active.length;
+    if (passDone) {
+      pos = 0;
+      passes++;
+    }
+    // After every few attempts and at the end of each pass, make sure a launch that reported an error didn't create a
+    // VM after all; otherwise a later launch could make a second VM that eats the free allowance.
+    if (attempt % ads.length === 0 || passDone) {
       try {
         if (await existingInstance()) {
           log(`A VM named "${opt.name}" now exists. Check Compute → Instances in the console. Stopping.`);
@@ -321,6 +342,11 @@ async function main() {
       } catch (e) {
         log(`Couldn't check for an existing VM (${e?.message ?? e}); will check again shortly.`);
       }
+    }
+    if (passDone && narrowAfter && passes === narrowAfter && likeliest.length < active.length) {
+      active = likeliest;
+      log(`Nothing after ${passes} full passes. From now on only trying the likeliest (each comes round every ~${Math.round((active.length * intervalMs) / 60_000)} min):`);
+      for (const l of active) log(`  - ${label(l)}`);
     }
     await sleep(delay);
   }
