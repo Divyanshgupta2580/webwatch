@@ -34,8 +34,8 @@ const CACHE = Symbol("cache");
 type LiveContext = AdapterContext & { [CACHE]: ContextCache };
 
 /**
- * Real network context; caches plain-HTTP HTML within one scan. With `record`, JSON responses are kept
- * too (for the Add-a-site preview, see rememberContext); otherwise a pre-filled JSON response is used once.
+ * Real network context. With `record`, responses are kept (for the Add-a-site preview, see rememberContext);
+ * otherwise a pre-filled response is used once.
  */
 export function liveContext(opts: { cache?: ContextCache; record?: boolean } = {}): AdapterContext {
   const cache = opts.cache ?? { html: new Map(), json: new Map() };
@@ -52,10 +52,14 @@ export function liveContext(opts: { cache?: ContextCache; record?: boolean } = {
       if (opts.record) cache.json.set(url, data);
       return data;
     },
-    async getHtml(url, opts = {}) {
-      if (opts.render || opts.screenshot) return renderPage(url, opts);
-      if (!cache.html.has(url)) cache.html.set(url, await fetchText(url));
-      return { html: cache.html.get(url)! };
+    async getHtml(url, o = {}) {
+      if (o.render || o.screenshot) return renderPage(url, o);
+      // Like JSON: a real check uses a pre-filled page once and keeps nothing (one scan can read hundreds of pages).
+      const hit = cache.html.get(url);
+      if (!opts.record) cache.html.delete(url);
+      const html = hit ?? (await fetchText(url));
+      if (opts.record) cache.html.set(url, html);
+      return { html };
     },
   };
   return ctx;

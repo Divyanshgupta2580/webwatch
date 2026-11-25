@@ -52,7 +52,8 @@ export function updateSettings(patch: Partial<Settings>): Settings {
     if (!(k in defaultSettings)) continue;
     const def = (defaultSettings as any)[k];
     if (typeof v !== typeof def) continue;
-    stmt.run(k, JSON.stringify(v));
+    // 0 would stop all checks or delete all history; only the request delay may be 0.
+    stmt.run(k, JSON.stringify(typeof v === "number" ? Math.max(k === "requestDelayMs" ? 0 : 1, v) : v));
   }
   return getSettings();
 }

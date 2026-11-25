@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { getDb, nowIso, parseJson, Row, tx } from "../db/index.js";
 import { adapters, detectAdapter, getAdapter, liveContext, rememberContext, takeRememberedContext } from "../adapters/index.js";
@@ -11,7 +13,7 @@ import { channelTypes, getChannelType } from "../notify/channels.js";
 import { testEvent, toNotifyEvent } from "../notify/dispatcher.js";
 import { browserAvailable } from "../fetch/browser.js";
 import { deleteSubscription, getVapid, listSubscriptions, saveSubscription, sendPush, SubscriptionInput } from "../notify/push.js";
-import { VERSION } from "../config.js";
+import { paths, VERSION } from "../config.js";
 import { EVENT_TYPES, type ScanResult } from "../types.js";
 
 class HttpError extends Error {
@@ -121,6 +123,8 @@ export function deleteSites(ids: number[]) {
     );
     for (const id of affected) off.run(id, id);
   });
+  // Their events are gone, so cleanup() can no longer find these screenshots.
+  for (const id of ids) fs.rmSync(path.join(paths.snapshots, `site-${id}`), { recursive: true, force: true });
 }
 
 const EVENT_SELECT =`SELECT e.*, s.name AS site_name, p.currency, p.url AS product_url, p.image AS product_image
@@ -338,11 +342,12 @@ export async function registerRoutes(app: FastifyInstance) {
       name: b.name != null ? String(b.name).trim() || site.name : site.name,
       url: b.url != null ? normaliseUrl(b.url) : site.url,
       adapter: b.adapter != null ? getAdapter(b.adapter).id : site.adapter,
-      config: b.config != null ? b.config : site.config,
+      // keep the picker's "only watch these" (used until the first check finishes)
+      config: b.config != null ? { watchOnly: site.config.watchOnly, ...b.config } : site.config,
       interval: b.interval_minutes != null ? Math.max(s.minIntervalMinutes, Number(b.interval_minutes) || site.interval_minutes) : site.interval_minutes,
       enabled: b.enabled != null ? !!b.enabled : site.enabled,
       autoWatch: b.auto_watch_new != null ? !!b.auto_watch_new : site.auto_watch_new,
-      tags: b.tags != null ? (Array.isArray(b.tags) ? b.tags : String(b.tags).split(",")).map((t: string) => String(t).trim().toLowerCase()).filter(Boolean).join(", ") : site.tags.join(", "),
+      tags: b.tags != null ? parseTags(Array.isArray(b.tags) ? b.tags.join(",") : b.tags).join(", ") : site.tags.join(", "),
     };
     // Sites checked before category tracking existed: remember what they covered, so a change now is noticed.
     if (site.baseline_done && site.scanned_scope == null) {
@@ -453,8 +458,13 @@ export async function registerRoutes(app: FastifyInstance) {
     const vstates = d
       .prepare("SELECT vs.variant_id, vs.at, vs.price, vs.available, vs.quantity FROM variant_states vs JOIN variants v ON v.id = vs.variant_id WHERE v.product_id = ? ORDER BY vs.at")
       .all(p.id) as Row[];
+    const statesByVariant = new Map<number, Row[]>();
+    for (const s of vstates) {
+      if (!statesByVariant.has(s.variant_id)) statesByVariant.set(s.variant_id, []);
+      statesByVariant.get(s.variant_id)!.push(s);
+    }
     const variants = vrows.map((v) => {
-      const h = vstates.filter((s) => s.variant_id === v.id).map((s) => ({ at: s.at, price: s.price, available: toBool(s.available), quantity: s.quantity }));
+      const h = (statesByVariant.get(v.id) ?? []).map((s) => ({ at: s.at, price: s.price, available: toBool(s.available), quantity: s.quantity }));
       const vp = h.map((x) => x.price).filter((x): x is number => x != null);
       return {
         id: v.id,
@@ -677,12 +687,22 @@ export async function registerRoutes(app: FastifyInstance) {
     let channels = 0;
     tx(d, () => {
       if (data.settings) updateSettings(data.settings);
+      // Importing the same backup twice must not double every site (twice the requests and alerts).
+      const have = new Set((d.prepare("SELECT url FROM sites").all() as Row[]).map((r) => r.url));
+      const minInterval = getSettings().minIntervalMinutes;
       for (const s of data.sites ?? []) {
-        if (!adapters.some((a) => a.id === s.adapter)) continue;
+        let url: string;
+        try {
+          url = normaliseUrl(s.url);
+        } catch {
+          continue;
+        }
+        if (!adapters.some((a) => a.id === s.adapter) || have.has(url)) continue;
+        have.add(url);
         // stagger first checks so a restored backup doesn't hit every store at once
         d.prepare(
           "INSERT INTO sites (name, url, adapter, config, interval_minutes, enabled, next_check_at, tags, auto_watch_new) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        ).run(s.name, s.url, s.adapter, JSON.stringify(s.config ?? {}), Number(s.interval_minutes) || 60, s.enabled ? 1 : 0,
+        ).run(s.name, url, s.adapter, JSON.stringify(s.config ?? {}), Math.max(minInterval, Number(s.interval_minutes) || 60), s.enabled ? 1 : 0,
           new Date(Date.now() + sites * 15_000).toISOString(), parseTags(s.tags).join(", "), s.auto_watch_new === false ? 0 : 1);
         sites++;
       }

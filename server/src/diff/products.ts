@@ -1,4 +1,4 @@
-import type { EventType, ProductSnapshot, Variant } from "../types.js";
+import type { EventType, ProductSnapshot } from "../types.js";
 
 export interface KnownVariant {
   id: number;
@@ -258,6 +258,3 @@ export function diffProducts(
   }
   return res;
 }
-
-/** Keep TS happy for callers that only need the variant type. */
-export type { Variant };

@@ -2,12 +2,15 @@
  * End-to-end: a fake Shopify store on localhost changes between checks;
  * WebWatch must record the right events, history and notifications.
  */
+import fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
 import { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openDb, setDb, Row, getDb } from "../src/db/index.js";
 import { updateSettings } from "../src/settings.js";
 import { buildApp } from "../src/app.js";
+import { paths } from "../src/config.js";
 import { applyProductScan } from "../src/engine/checker.js";
 import { getSite } from "../src/engine/sites.js";
 
@@ -260,8 +263,13 @@ describe("backup", () => {
   it("exports and re-imports configuration", async () => {
     const exp = (await api("GET", "/api/export")).body;
     expect(exp.sites).toHaveLength(4);
+    // Same backup again: every site already exists, so none is added twice. A new one gets at least the minimum interval.
+    exp.sites.push({ ...exp.sites[0], url: `${base}/fresh`, interval_minutes: 0.1 });
     const imp = await api("POST", "/api/import", exp);
-    expect(imp.body).toMatchObject({ ok: true, sites: 4, channels: 1 });
+    expect(imp.body).toMatchObject({ ok: true, sites: 1, channels: 1 });
+    const fresh = getDb().prepare("SELECT interval_minutes FROM sites WHERE url = ?").get(`${base}/fresh`) as Row;
+    expect(fresh.interval_minutes).toBe(5);
+    getDb().prepare("DELETE FROM sites WHERE url = ?").run(`${base}/fresh`);
   });
 });
 
@@ -276,11 +284,14 @@ describe("deleting sites", () => {
       for (const id of siteIds) await api("POST", `/api/channels/${body.id}/rules`, { site_id: id });
       return body.id as number;
     };
+    const shots = path.join(paths.snapshots, `site-${gone}`);
+    fs.mkdirSync(shots, { recursive: true });
     const onlyGone = await channel([gone]);
     const both = await channel([gone, kept]);
     await api("DELETE", `/api/sites/${gone}`);
     const enabled = (id: number) => (d.prepare("SELECT enabled FROM notification_channels WHERE id = ?").get(id) as Row).enabled;
     expect(enabled(onlyGone)).toBe(0);
+    expect(fs.existsSync(shots)).toBe(false); // its screenshots go too
     expect(enabled(both)).toBe(1);
     await api("POST", "/api/sites/bulk-action", { ids: [kept], action: "delete" });
     expect(enabled(both)).toBe(0);
@@ -289,7 +300,7 @@ describe("deleting sites", () => {
 });
 
 describe("picked products during the first check", () => {
-  it("follows the saved choice in every batch, so a check that stops part-way doesn't watch everything", () => {
+  it("follows the saved choice in every batch, so a check that stops part-way doesn't watch everything", async () => {
     const d = getDb();
     const id = Number(
       d.prepare("INSERT INTO sites (name, url, adapter, config, enabled) VALUES ('p', ?, 'shopify', ?, 0)")
@@ -297,6 +308,8 @@ describe("picked products during the first check", () => {
     );
     const snap = (n: number) => ({ externalId: String(n), title: `P${n}`, price: 1, available: true, quantity: null });
     applyProductScan(getSite(id)!, { products: [snap(70)], complete: false });
+    await api("PATCH", `/api/sites/${id}`, { config: { maxPages: 3 } }); // editing settings meanwhile keeps the choice
+    expect(getSite(id)!.config).toEqual({ maxPages: 3, watchOnly: ["70"] });
     applyProductScan(getSite(id)!, { products: [snap(71)], complete: false }); // a later batch, e.g. after a failed first try
     const watched = d.prepare("SELECT external_id, watched FROM products WHERE site_id = ? ORDER BY external_id").all(id);
     expect(watched).toEqual([{ external_id: "70", watched: 1 }, { external_id: "71", watched: 0 }]);
