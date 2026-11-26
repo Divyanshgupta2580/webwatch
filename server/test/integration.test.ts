@@ -263,13 +263,22 @@ describe("backup", () => {
   it("exports and re-imports configuration", async () => {
     const exp = (await api("GET", "/api/export")).body;
     expect(exp.sites).toHaveLength(4);
-    // Same backup again: every site already exists, so none is added twice. A new one gets at least the minimum interval.
+    // Same backup again: every site and channel already exists, so none is added twice. A new site gets at least the minimum interval.
     exp.sites.push({ ...exp.sites[0], url: `${base}/fresh`, interval_minutes: 0.1 });
+    exp.channels.push({ ...exp.channels[0], config: { url: `${base}/other-hook` } });
     const imp = await api("POST", "/api/import", exp);
-    expect(imp.body).toMatchObject({ ok: true, sites: 1, channels: 1 });
+    expect(imp.body).toMatchObject({ ok: true, sites: 1, channels: 1 }); // only the new site and the new channel
+    expect((getDb().prepare("SELECT COUNT(*) c FROM notification_channels WHERE config LIKE '%other-hook%'").get() as Row).c).toBe(1);
     const fresh = getDb().prepare("SELECT interval_minutes FROM sites WHERE url = ?").get(`${base}/fresh`) as Row;
     expect(fresh.interval_minutes).toBe(5);
     getDb().prepare("DELETE FROM sites WHERE url = ?").run(`${base}/fresh`);
+    // The same settings listed in another key order are still the same channel.
+    const reordered = { app: "webwatch", channels: [
+      { name: "a", type: "webhook", config: { url: `${base}/order-hook`, method: "POST" } },
+      { name: "b", type: "webhook", config: { method: "POST", url: `${base}/order-hook` } },
+    ] };
+    expect((await api("POST", "/api/import", reordered)).body).toMatchObject({ ok: true, channels: 1 });
+    getDb().prepare("DELETE FROM notification_channels WHERE config LIKE '%order-hook%' OR config LIKE '%other-hook%'").run();
   });
 });
 
