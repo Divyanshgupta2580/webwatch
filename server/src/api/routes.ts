@@ -707,7 +707,11 @@ export async function registerRoutes(app: FastifyInstance) {
         sites++;
       }
       // Same type and settings = the same destination: importing it twice would send every alert twice.
-      const channelKey = (type: string, config: unknown) => `${type} ${JSON.stringify(config ?? {})}`;
+      // Keys are sorted so a backup whose config lists the same settings in another order still matches.
+      const channelKey = (type: string, config: unknown) => {
+        const cfg = (config ?? {}) as Record<string, unknown>;
+        return `${type} ${JSON.stringify(typeof cfg === "object" ? Object.fromEntries(Object.entries(cfg).sort(([a], [b]) => a.localeCompare(b))) : cfg)}`;
+      };
       const haveChannels = new Set(
         (d.prepare("SELECT type, config FROM notification_channels").all() as Row[]).map((c) => channelKey(c.type, parseJson(c.config, {}))),
       );

@@ -272,6 +272,13 @@ describe("backup", () => {
     const fresh = getDb().prepare("SELECT interval_minutes FROM sites WHERE url = ?").get(`${base}/fresh`) as Row;
     expect(fresh.interval_minutes).toBe(5);
     getDb().prepare("DELETE FROM sites WHERE url = ?").run(`${base}/fresh`);
+    // The same settings listed in another key order are still the same channel.
+    const reordered = { app: "webwatch", channels: [
+      { name: "a", type: "webhook", config: { url: `${base}/order-hook`, method: "POST" } },
+      { name: "b", type: "webhook", config: { method: "POST", url: `${base}/order-hook` } },
+    ] };
+    expect((await api("POST", "/api/import", reordered)).body).toMatchObject({ ok: true, channels: 1 });
+    getDb().prepare("DELETE FROM notification_channels WHERE config LIKE '%order-hook%' OR config LIKE '%other-hook%'").run();
   });
 });
 
