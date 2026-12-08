@@ -140,7 +140,7 @@ web/src/       React dashboard
 
 ## Contributing
 
-Issues and pull requests are welcome. Please run `npm test` before opening a PR. New store readers go in `server/src/adapters/`, and database changes need a new migration (see [Development](#development)).
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and guidelines. Look for [`good first issue`](https://github.com/JosephWymanCode/webwatch/labels/good%20first%20issue) to get started.
 
 ## Support the project
 
