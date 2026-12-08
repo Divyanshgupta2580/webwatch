@@ -1,13 +1,39 @@
+<div align="center">
+
 # WebWatch
 
-A free, open-source, self-hosted monitor for online stores and web pages. Add the stores you follow and WebWatch tells you when they:
+**A free, self-hosted monitor for online stores and web pages.**
+Get alerted when products appear, vanish, change price, or sell out, without handing your data to anyone.
 
-- **add new products** (with image and price)
-- **remove products** (confirmed over two checks, so a hiccup doesn't cause a false alarm)
-- **change prices**: every size/colour is tracked separately, with a **price history** chart per option
-- **sell out or restock**, including individual sizes or colours
-- **change stock quantity**, on stores that publish it
-- **change any page's text**, with a before/after diff and optional screenshots
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+![Node.js 22.13+](https://img.shields.io/badge/node-%E2%89%A522.13-339933?logo=node.js&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178c6?logo=typescript&logoColor=white)
+![Docker ready](https://img.shields.io/badge/docker-ready-2496ed?logo=docker&logoColor=white)
+[![Sponsor](https://img.shields.io/badge/sponsor-%E2%9D%A4-ea4aaa?logo=github-sponsors&logoColor=white)](https://github.com/sponsors/JosephWymanCode)
+
+<img src="docs/screenshots/dashboard.png" alt="WebWatch dashboard showing new products, price drops and restocks" width="800">
+
+<sub>Screenshots use a demo store, not real data.</sub>
+
+</div>
+
+## Why WebWatch?
+
+- **Self-hosted and private.** Runs on your own machine; your watch list and history never leave it.
+- **No AI, no accounts, no paid services.**
+- **Works on almost any shop**, from Shopify and WooCommerce to sites you teach it by clicking.
+- **Polite by design.** Honors `robots.txt` and never hammers a store.
+
+## Features
+
+WebWatch tells you when a store or page:
+
+- **adds new products** (with image and price)
+- **removes products** (confirmed over two checks, so a hiccup doesn't cause a false alarm)
+- **changes prices**: every size/colour is tracked separately, with a **price history** chart per option
+- **sells out or restocks**, including individual sizes or colours
+- **changes stock quantity**, on stores that publish it
+- **changes any page's text**, with a before/after diff and optional screenshots
 
 **Choose what to watch.** After adding a store you pick which products to follow (all by default, with search and
 filters). Products you don't watch stay silent, but brand-new products always alert you.
@@ -24,7 +50,7 @@ Notifications can go to **browser notifications** (even with the tab closed, on 
 pop-ups, phone push (ntfy), Discord, email, Telegram, SMS** (carrier email gateway, free; or Twilio, paid) or any
 **webhook**. Rules narrow each destination by site, tag, change type, minimum % price move, or title keywords.
 
-No AI and no paid services. Everything runs on your own machine, and your data stays there.
+<div align="center"><img src="docs/screenshots/product.png" alt="Per-option price history chart" width="700"></div>
 
 ## How it reads stores
 
@@ -88,7 +114,7 @@ To start it automatically with Windows instead, put a shortcut to `start-webwatc
 
 Everything else (intervals, politeness delay, robots.txt, retention, screenshots) is in the dashboard under **Settings**.
 
-## Being a good citizen
+## Responsible scraping
 
 WebWatch follows `robots.txt` by default, spaces out requests to the same store, retries politely when rate-limited, and won't check a site more often than every 5 minutes. Respect each site's terms of service.
 
@@ -116,6 +142,14 @@ web/src/       React dashboard
 
 **Upgrades:** database changes go in `server/src/db/migrations.ts` as new numbered migrations. They run automatically on start, so existing users keep their data.
 
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and guidelines. Look for [`good first issue`](https://github.com/JosephWymanCode/webwatch/labels/good%20first%20issue) to get started.
+
+## Support the project
+
+WebWatch is free and MIT-licensed. If it saves you money or time, you can support its development through [GitHub Sponsors](https://github.com/sponsors/JosephWymanCode). Stars and bug reports help too.
+
 ## License
 
-MIT
+[MIT](LICENSE)
